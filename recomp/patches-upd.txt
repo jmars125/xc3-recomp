@@ -131,3 +131,31 @@ site modfiles main 12577b8 d37df129 d37df129 @call:f20
 # unless an --event-theater run takes shots by the event clock or writes the cutscene log (event_theater.c clock_init).
 set evclock XC3_EVENT_UPDATES 0
 site evclock main 1249b60 1e210800 @call:f90
+
+# evlog (XC3_EVENT_LOG, runtime/event_log.c): the cutscene log, off by default. The first site replaces the load of an
+# event's first track node at the start of each track pass of the event update (main+0x3edeec, ldr x23, [x19, #0xe0];
+# x19 the event object, its track list at +0xd8/+0xe0), which event_log.c performs before reading the tracks. The second
+# replaces the player's call of event_sync_step (main+0x33553c), which event_log.c makes itself and compares the event's
+# time and synced segment before and after. The next three replace the game's call of Wwise's PostEvent by name
+# (main+0x6240c, to main+0x113d110), the event sound track's start of a cue (main+0x3bd994, to main+0x33dd74) and the
+# preparation of a cue (main+0x63398, to main+0x113d5f0): event_log.c logs the name and makes the call. The two after
+# them sit one instruction after the return address is saved, in a character's motion layer setter (main+0xb00768, at
+# main+0xb00770: add x29, sp, #8) and an event actor action (main+0x4189e0, at main+0x4189e8: mov x29, sp); event_log.c
+# performs the instruction and logs the arguments, which are untouched there. The next site replaces the call that
+# looks up a subtitle's text (main+0x3f5604, bl main+0xd11ec8 with the message table and the message id), which
+# event_log.c makes and logs with its result. The site after it replaces the movie track's call of its key handler
+# (main+0x3d1f00, bl main+0x3d1f08), which event_log.c makes and logs with the key and the movie's state. The last two
+# replace the movie track lookahead's two calls of its prune (main+0x3d1984), logged when they change the track's
+# entry count. With XC3_EVENT_LOG unset every site runs the game's own instructions.
+set evlog XC3_EVENT_LOG 0
+site evlog main 3edeec f9407277 @call:fb0
+site evlog main 33553c 94000b3e @call:fb8
+site evlog main 6240c 94436b41 @call:fc0
+site evlog main 3bd994 97fe00f8 @call:fc8
+site evlog main 63398 94436896 @call:fd0
+site evlog main b00770 910023fd @call:e00
+site evlog main 4189e8 910003fd @call:e08
+site evlog main 3f5604 94247231 @call:e10
+site evlog main 3d1f00 94000002 @call:e18
+site evlog main 3d166c 940000c6 @call:e20
+site evlog main 3d169c 940000ba @call:e28

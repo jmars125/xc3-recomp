@@ -314,6 +314,9 @@ void event_theater_present(void);                          // nvnQueuePresentTex
 int event_theater_cover(void);                             // 1 while the host presents are skipped (nvn_api_obj.c)
 int64_t event_theater_clock_us(void);                      // ... game time the scenario has been on screen, loads left out; -1 before
 void event_theater_shot_taken(void);                       // ... boot.c: a shot was taken in this present (left out of the frame times)
+void event_log_init(void);                                 // event_log.c: patch set evlog (XC3_EVENT_LOG), before hostfn_seal
+void event_log_event_name(uint64_t ev, char *out, size_t cap);   // ... the name of an event object, "" when unknown
+void event_log_note(const char *fmt, ...) __attribute__((format(printf, 1, 2)));   // ... a line in the cutscene log, when it is on
 // Modes of xc3.exe. main.c has run mem_init and parsed the paths; each mode calls ldr_load itself if it needs the
 // modules, registers its host functions, then seals (hostfn_seal, or implicitly at the first rt_call). Return the
 // process exit code.

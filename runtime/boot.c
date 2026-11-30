@@ -462,6 +462,7 @@ void rt_boot(void) {
     rt_patches_init();
     frame_step_init();
     event_theater_init(); // --event-theater: a scenario played from the title's update
+    event_log_init();   // XC3_EVENT_LOG: the cutscene log (event_log.c)
     tour_init();
     ether_orbs_init();
     mod_archive_boot();
