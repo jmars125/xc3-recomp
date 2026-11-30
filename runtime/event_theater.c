@@ -111,6 +111,172 @@ static int world_words(uint32_t *word, uint32_t *screen) {
     return 1;
 }
 
+// ---- The weather and the time of day of a scenario's events (XC3_EVENT_WEATHER, XC3_EVENT_CLOCK) ----
+//
+// The menu's block carries the first event's weather and clock, which FUN_00d18730 sets once (weather by main+0x45101c,
+// clock by main+0x4456f0, the clock component of the world's state at +0x34 hour, +0x36 minute). Each event of the chain
+// then runs the area's set-up (area_setup, main+0x3ce314) before it begins, which applies the event's own weather and
+// time: the event's keys (main+0x3ce63c) when it has them, else its weather list. The list is a mask in the area's
+// data (+0x2fc, built from the event row's weatherA/B/C); the set-up draws one of the mask's weather ids with the game's
+// generator (main+0x3ce5bc to main+0x3ce634: rng(n) of main+0x126d860, an mt19937 seeded from nn::os::GetSystemTick), so
+// an event with two weathers (weatherA 1, weatherB 5: 19 events of 2.2.1, scenario 68 among them) has either, per run.
+// An event whose row has no weather leaves the world's, an event with no clock the world's clock, which every event
+// row but one (clockStop) stops while it plays: the clock is the block's, then each event's own.
+//
+// With the options set, an Event Theater run (--event-theater) takes the weather from the list in place of the draw
+// (the draw is still made, so the generator's other users see the same stream) and the clock from the option:
+//   XC3_EVENT_WEATHER=A | B | <weather id>   A is the first weather of the event's list (the lowest id: weatherA), B the
+//                                            second (A when the event has one); an id the event's list does not hold is
+//                                            not forced on it (A is taken); the first event's block gets A or B of its
+//                                            own row, or the id (weather 1 when the row has none and A or B is asked)
+//   XC3_EVENT_CLOCK=<hh:mm>                   the block's clock, and every event's after its own set-up
+// Without them nothing changes: the two patch sites (patch set evcond) are only switched on when an option is set, and
+// run the game's own instructions otherwise. XC3_EVENT_LOG writes one "conditions" line per area set-up with the event,
+// the weather, how it was chosen and the clock.
+#define COND_PICK_HOOK 0xee8   // @call:ee8, main+0x3ce608: bl rng
+#define COND_END_HOOK 0xef0    // @call:ef0, main+0x3ce3f0: ldr x8, [x19, #8], where the weather and time part ends
+#define COND_TIME_GOT 0x1b4bb20      // the world's clock component: the index at the pointer stored here, in the array at state+0x198
+#define COND_WEATHER_GOT 0x1b507f8   // the same for the weather component
+#define COND_RNG_FN 0x126d860
+#define COND_CLOCK_SET_FN 0x4456f0   // (clock component, hour, minute, 1)
+
+typedef struct { int kind; unsigned id; } WeatherOpt;   // kind: 0 none, 1 A, 2 B, 3 an id
+static WeatherOpt weather_opt(void) {
+    static int parsed;
+    static WeatherOpt o;
+    if (!parsed) {
+        const char *e = cfg_get("XC3_EVENT_WEATHER");
+        if (e && *e) {
+            if ((e[0] == 'A' || e[0] == 'a') && !e[1]) o.kind = 1;
+            else if ((e[0] == 'B' || e[0] == 'b') && !e[1]) o.kind = 2;
+            else if (atoi(e) > 0) o.kind = 3, o.id = (unsigned)atoi(e);
+            else rt_log("event conditions: XC3_EVENT_WEATHER=%s is not A, B or a weather id; ignored", e);
+        }
+        parsed = 1;
+    }
+    return o;
+}
+
+// The clock of XC3_EVENT_CLOCK as hour * 60 + minute, -1 when it is not set.
+static int time_opt(void) {
+    static int parsed, t = -1;
+    if (!parsed) {
+        const char *e = cfg_get("XC3_EVENT_CLOCK");
+        unsigned h, m;
+        if (e && *e) {
+            if (sscanf(e, "%u:%u", &h, &m) == 2 && h < 24 && m < 60) t = (int)(h * 60 + m);
+            else rt_log("event conditions: XC3_EVENT_CLOCK=%s is not hh:mm; ignored", e);
+        }
+        parsed = 1;
+    }
+    return t;
+}
+
+// The first event's weather and clock in the block (v: scenario, event, weather, hour, minute; weather_b the row's weatherB).
+static void cond_start(uint16_t *v, uint16_t weather_b) {
+    WeatherOpt o = weather_opt();
+    if (o.kind == 3) v[2] = (uint16_t)o.id;
+    else if (o.kind == 2 && weather_b) v[2] = weather_b;
+    else if (o.kind && !v[2]) v[2] = 1;
+    int t = time_opt();
+    if (t >= 0) v[3] = (uint16_t)(t / 60), v[4] = (uint16_t)(t % 60);
+}
+
+static uint64_t world_comp(uint64_t got_off) {
+    uint64_t st = world_state(), got = 0, arr = 0, comp = 0;
+    int32_t idx = -1;
+    if (!st || !plat_mem_read(MOD_MAIN_BASE + got_off, &got, 8) || !got || !plat_mem_read(got, &idx, 4) || idx < 0 ||
+        idx >= 64 || !plat_mem_read(st + 0x198, &arr, 8) || !arr || !plat_mem_read(arr + (uint64_t)idx * 8, &comp, 8))
+        return 0;
+    return comp;
+}
+
+static char cond_how[64];   // how the weather of the area set-up in progress was chosen, "" when it was not drawn
+
+// Replaces bl main+0x126d860 (x0 = the number of weathers in the event's list, the ids ascending at sp+0x18).
+static void cond_pick(Cpu *c) {
+    static GuestFn rng;
+    if (!rng && !(rng = rt_dispatch_lookup(MOD_MAIN_BASE + COND_RNG_FN))) rt_fatal("event conditions: no function at main+%#x", COND_RNG_FN);
+    uint32_t n = (uint32_t)c->x[0], list[32] = {0};
+    if (n > 32) n = 32;
+    for (uint32_t i = 0; i < n; i++) plat_mem_read(c->sp + 0x18 + 4 * i, &list[i], 4);
+    rng(c);   // the game's draw, whatever the options say
+    uint32_t r = (uint32_t)c->x[0];
+    snprintf(cond_how, sizeof cond_how, "draw %u of %u", r, n);
+    WeatherOpt o = weather_opt();
+    if (!o.kind || !rt_config()->event_theater || !n) return;
+    uint32_t pick = 0;
+    if (o.kind == 1) snprintf(cond_how, sizeof cond_how, "option A of %u", n);
+    else if (o.kind == 2) {
+        pick = n > 1;
+        snprintf(cond_how, sizeof cond_how, pick ? "option B of %u" : "option B, not offered: A", n);
+    } else {
+        uint32_t i;
+        for (i = 0; i < n && list[i] != o.id; i++) {}
+        if (i < n) pick = i, snprintf(cond_how, sizeof cond_how, "option id %u of %u", o.id, n);
+        else snprintf(cond_how, sizeof cond_how, "option id %u, not offered: A", o.id);
+    }
+    c->x[0] = pick;
+}
+
+// Replaces ldr x8, [x19, #8] at the end of the area set-up's weather and time part (x19 the set-up's track, [x19 + 8]
+// its event). Sets the clock of XC3_EVENT_CLOCK and writes the conditions line.
+static void cond_end(Cpu *c) {
+    uint64_t ev = 0;
+    plat_mem_read(c->x[19] + 8, &ev, 8);
+    int t = time_opt();
+    if (t >= 0 && rt_config()->event_theater) {
+        uint64_t clock = world_comp(COND_TIME_GOT);
+        if (clock) {
+            uint64_t save[19];
+            memcpy(save, c->x, sizeof save);
+            rt_call(c, MOD_MAIN_BASE + COND_CLOCK_SET_FN, 4, clock, (uint64_t)(t / 60), (uint64_t)(t % 60), 1ull);
+            memcpy(c->x, save, sizeof save);
+        }
+    }
+    c->x[8] = ev;   // the load this site replaces
+    uint8_t keyed = 0;
+    plat_mem_read(c->sp + 0x14, &keyed, 1);   // area_setup's flag: the event's own keys set the weather
+    if (cfg_get("XC3_EVENT_LOG") && strcmp(cfg_get("XC3_EVENT_LOG"), "0")) {
+        char name[32] = "";
+        event_log_event_name(ev, name, sizeof name);
+        uint64_t clock = world_comp(COND_TIME_GOT), weather = world_comp(COND_WEATHER_GOT);
+        uint16_t h = 0, m = 0;
+        uint32_t w = 0;
+        if (clock) plat_mem_read(clock + 0x34, &h, 2), plat_mem_read(clock + 0x36, &m, 2);
+        if (weather) plat_mem_read(weather + 0xf58, &w, 4);
+        event_log_note("conditions %s: weather %u (%s), clock %02u:%02u", name[0] ? name : "?", w,
+                       cond_how[0] ? cond_how : keyed ? "the event's keys" : "inherited", h, m);
+    }
+    cond_how[0] = 0;
+}
+
+// XC3_EVENT_LOG: a line when the world's clock changes minute (cond_end writes the conditions at each event's set-up; a clock
+// that runs between them, or that an event's keys move, shows here). Called once per present.
+static void cond_clock_tick(void) {
+    static int on = -1, last = -1;
+    if (on < 0) on = cfg_get("XC3_EVENT_LOG") && strcmp(cfg_get("XC3_EVENT_LOG"), "0");
+    if (!on) return;
+    uint64_t clock = world_comp(COND_TIME_GOT);
+    uint16_t h = 0, m = 0, sec = 0;
+    if (!clock || !plat_mem_read(clock + 0x34, &h, 2) || !plat_mem_read(clock + 0x36, &m, 2)) return;
+    plat_mem_read(clock + 0x38, &sec, 2);
+    if ((int)(h * 60 + m) == last) return;
+    last = h * 60 + m;
+    event_log_note("clock %02u:%02u:%02u", h, m, sec);
+}
+
+// The set is switched on for an --event-theater run that gives an option (event_theater_init).
+static void cond_init(void) {
+    int set = rt_patch_set("evcond");
+    if (set < 0) return;
+    rt_register_host((uint64_t)(uintptr_t)rt_patch_page() + COND_PICK_HOOK, cond_pick);
+    rt_register_host((uint64_t)(uintptr_t)rt_patch_page() + COND_END_HOOK, cond_end);
+    if (!rt_config()->event_theater || !(weather_opt().kind || time_opt() >= 0)) return;
+    rt_patch_switch(set, 1);
+    rt_log("event theater: patch set evcond on (XC3_EVENT_WEATHER or XC3_EVENT_CLOCK given)");
+}
+
 // A loaded BDAT table, as FUN_00d1269c reads it: row count at +0xc, first ID at +0x10, rows at +0x20, row size at
 // +0x24, strings at +0x28.
 typedef struct { uint64_t at; uint32_t count, base, rows, size; } Table;
@@ -159,6 +325,7 @@ static int build_params(Cpu *c, uint64_t handle, unsigned id, int dlc) {
         return 0;
     }
     uint16_t v[5] = {(uint16_t)id, event, rd16(erow + 56), rd16(erow + 62), rd16(erow + 64)};
+    cond_start(v, rd16(erow + 58));
     memset(params, 0, PARAMS_SIZE);
     memcpy(params, v, sizeof v);
     rt_log("event theater: scenario %u, event %u, weather %u, clock %02u:%02u", id, event, v[2], v[3], v[4]);
@@ -516,6 +683,7 @@ static void clock_init(void) {
 // boot.c, before hostfn_seal.
 void event_theater_init(void) {
     clock_init();
+    cond_init();
     if (!rt_config()->event_theater) return;
     params = mem_kernel_alloc(PARAMS_SIZE, 16);
     hook_addr = hostfn_register("<event theater title>", title_hook);
@@ -542,6 +710,7 @@ static void finish(int code, const char *why) {
 
 // Once a present: put the hook in the title's record, then follow the scenario's event bits to the end.
 static void tick(uint32_t word, uint32_t screen) {
+    cond_clock_tick();
     static uint64_t title, last, cover_ns, clear_ns, play_ns;
     static int done, loaded, playing, screen_done, gone;
     uint64_t now = plat_now_ns();

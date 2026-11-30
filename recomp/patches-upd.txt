@@ -159,3 +159,14 @@ site evlog main 3f5604 94247231 @call:e10
 site evlog main 3d1f00 94000002 @call:e18
 site evlog main 3d166c 940000c6 @call:e20
 site evlog main 3d169c 940000ba @call:e28
+
+# evcond (XC3_EVENT_WEATHER, XC3_EVENT_CLOCK; runtime/event_theater.c cond_pick, cond_end): the weather and time of day of
+# an Event Theater scenario's events. area_setup (main+0x3ce314) draws an event's weather from its list with the game's
+# generator: the first site replaces the bl of the draw (main+0x3ce608, rng(n) of main+0x126d860), which the hook makes
+# itself and may then replace by a list index; the second replaces ldr x8, [x19, #8] where the weather and time part ends
+# (main+0x3ce3f0), which the hook performs after setting the clock of XC3_EVENT_CLOCK and logging the conditions. The set
+# is off unless an --event-theater run is given one of the two options (event_theater.c cond_init), so a normal run
+# executes the game's own instructions at both sites.
+set evcond XC3_EVENT_COND 0
+site evcond main 3ce608 943a7c96 @call:ee8
+site evcond main 3ce3f0 f9400668 @call:ef0
