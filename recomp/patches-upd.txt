@@ -123,3 +123,11 @@ site orbs main 493d50 91000508 cb480d08 91000508
 # for a media with no archive, and the game reads the mod's file from rom: with its own size.
 set modfiles XC3_MOD_ARCHIVE 1
 site modfiles main 12577b8 d37df129 d37df129 @call:f20
+
+# evclock (runtime/event_theater.c, the event clock of --event-theater): counts the event updates. Every update of an
+# event takes its frame time from main+0x1249b08, a function that returns the vsync period times the vsync count, and
+# multiplies them in the instruction after the call (main+0x1249b60: fmul s0, s0, s1). The site replaces that fmul with a
+# host function that counts the update and makes the same product, so the game's frame time is the game's own. It is off
+# unless an --event-theater run takes shots by the event clock or writes the cutscene log (event_theater.c clock_init).
+set evclock XC3_EVENT_UPDATES 0
+site evclock main 1249b60 1e210800 @call:f90

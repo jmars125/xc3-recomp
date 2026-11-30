@@ -291,8 +291,175 @@ static void title_hook(Cpu *c) {
 // scenario's event begins, so the display keeps the boot loading screen and the title is not seen.
 int event_theater_cover(void) { return cover; }
 
+// ---- The event clock (XC3_SHOTS=e<lo>-<hi>:<step>, boot.c series_shot) ----
+//
+// The game time (the steps the game took, frame_rate.c frame_step_game_us) the scenario has spent on screen, from the
+// first present after its event began that finds the loading screen gone; -1 before. A step taken while a load runs or
+// the loading screen is up is left out, and so is one taken while no event updates and no movie plays (event_clock: the
+// waits between the parts of the chain), so the clock stands still across a load inside the scenario's chain and a
+// load of any length leaves the cutscene's later pictures at the same clock value. Two runs at different frame rates
+// are captured at the same moments of the cutscene by it. The world clock does not serve: a cutscene held at 30 fps
+// adds nothing to it.
+//
+// The clock counts the event updates the game makes, which needs the patch set evclock: its site is the call of
+// event_frame_time (main+0x1249b08) that every event update makes, and the hook counts the call and multiplies as the
+// instruction it replaces does. The set is switched on for an --event-theater run that takes shots by the clock or
+// writes the cutscene log (event_theater_init); otherwise the clock does not run.
+static volatile int64_t ev_us = -1;
+static _Atomic uint64_t event_updates;   // calls of event_frame_time: one per event update
+static int clock_on;
+
+int64_t event_theater_clock_us(void) { return ev_us; }
+
+#define UPDATE_HOOK 0xf90   // @call:f90, main+0x1249b60: fmul s0, s0, s1 after the call of event_frame_time
+
+// Replaces fmul s0, s0, s1: the product the instruction makes, with the count.
+static void update_count(Cpu *c) {
+    atomic_fetch_add_explicit(&event_updates, 1, memory_order_relaxed);
+    float a, b;
+    memcpy(&a, &c->v[0], 4);
+    memcpy(&b, &c->v[1], 4);
+    a *= b;
+    uint32_t w;
+    memcpy(&w, &a, 4);
+    c->v[0] = w;   // as the fmul it replaces, which clears the rest of the vector register
+}
+
+// Frame times while the event clock runs: the wall time between presents, in 0.1 ms bins, logged at the end of the run
+// (finish). A present that a screenshot was taken in or after (boot.c series_shot: a GPU finish, a readback and a PNG
+// encode on the present path) is left out, and so is the first present after a load. A frame in which no event updated
+// and no movie frame came is held back: it counts once activity follows (an uncapped present often falls between two
+// event updates), and is left out when the clock pauses or ends after it instead. The frame that ends an event, which
+// tears it down (about 200 ms at any frame rate), is one of those.
+#define FT_BINS 5000   // up to 500 ms; slower frames land in the last bin
+static uint32_t ft_hist[FT_BINS];
+static uint64_t ft_n, ft_shot, ft_idle, ft_max_ns, ft_last_ns;
+#define FT_HELD 256
+static uint64_t ft_held[FT_HELD];   // frames without activity since the last active one (ns)
+static int ft_nheld;
+
+static void ft_add(uint64_t f) {
+    uint64_t b = f / 100000ull;
+    ft_hist[b < FT_BINS ? b : FT_BINS - 1]++;
+    ft_n++;
+    if (f > ft_max_ns) ft_max_ns = f;
+}
+
+static void ft_drop_held(void) { ft_idle += (uint64_t)ft_nheld, ft_nheld = 0; }
+static volatile int ft_shot_flag;
+
+void event_theater_shot_taken(void) { ft_shot_flag = 1; }
+
+static double ft_pct(double p) {
+    uint64_t want = (uint64_t)(p * (double)ft_n + 0.5), acc = 0;
+    if (want < 1) want = 1;
+    for (int b = 0; b < FT_BINS; b++)
+        if ((acc += ft_hist[b]) >= want) return (b + 0.5) * 0.1;
+    return FT_BINS * 0.1;
+}
+
+static void ft_log(void) {
+    if (!ft_n) return;
+    rt_log("event theater: frame times on screen: %llu frames (%llu with a shot and %llu at the end of a part left "
+           "out), median %.2f ms, p95 %.2f ms, p99 %.2f ms, max %.1f ms", (unsigned long long)ft_n,
+           (unsigned long long)ft_shot, (unsigned long long)ft_idle, ft_pct(0.5), ft_pct(0.95), ft_pct(0.99),
+           ft_max_ns / 1e6);
+}
+
+// Whether the scenario's picture is moving on: an event updated since the previous present (event_updates), or a movie
+// frame was handed to the game within MOVIE_GAP_NS (movies run on the host clock at their own rate, so an uncapped
+// present often falls between two of their frames). Between two events of the chain, or between an event and a movie,
+// neither holds while the game prepares the next part, and how long that takes depends on the frame rate and on whether
+// the data is in the file cache.
+#define MOVIE_GAP_NS 50000000ll
+#define PAUSE_AFTER_US 100000ll   // game time with neither before the clock stops: an uncapped present can fall between
+                                  // two event updates, and a hitch can hold one back, without the event standing still
+
+// The event clock's value at the last present with activity (an event update or a movie frame), and the presents since
+// it that had none. The clock runs on through those (the teardown frames of a part: two at 30 fps, about 67 ms, a few
+// ms uncapped) until it pauses or the run ends, so its end lags the cutscene's last picture by a frame-rate dependent
+// amount; the last activity does not.
+static int64_t active_ev;
+static uint32_t idle_since;
+
+static void log_last_activity(const char *where) {
+    rt_log("event theater: last activity at %.3f s (%u frames after it left out)%s", active_ev / 1e6, idle_since, where);
+}
+
+static void event_clock(int playing, uint32_t word, uint32_t screen) {
+    static int64_t last_world = -1, paused_us, active_w = -1;
+    static int paused;
+    static uint64_t last_updates;
+    int64_t w = (int64_t)frame_step_game_us();
+    int64_t d = last_world >= 0 && w >= last_world ? w - last_world : 0;
+    last_world = w;
+    uint64_t upd = atomic_load_explicit(&event_updates, memory_order_relaxed);
+    int updated = upd != last_updates;
+    last_updates = upd;
+    int64_t mv = movie_last_frame_ns();
+    int active = updated || (mv && (int64_t)kern_now_ns() - mv < MOVIE_GAP_NS);
+    if (!playing || screen || (word & LOAD_BITS) == LOAD_BITS) {
+        ft_last_ns = 0;
+        return;
+    }
+    if (ev_us < 0) {
+        ev_us = 0;
+        active_w = w, active_ev = 0;
+        ft_last_ns = plat_now_ns();
+        rt_log("event theater: the event clock starts (game time %.3f s)", w / 1e6);
+        return;
+    }
+    if (!active && w - active_w >= PAUSE_AFTER_US) {
+        // Between the parts of the scenario: the clock goes back to where the last activity left it and stands still,
+        // and the frame times leave these presents out.
+        if (!paused) paused = 1, ev_us = active_ev, log_last_activity(", the clock pauses");
+        ft_drop_held();
+        ft_last_ns = 0;
+        return;
+    }
+    if (paused && active) {
+        paused = 0;
+        paused_us += w - active_w;
+        rt_log("event theater: the event clock ran again at %.3f s after %.3f s of game time with no event update and "
+               "no movie frame (%.3f s in all)", ev_us / 1e6, (w - active_w) / 1e6, paused_us / 1e6);
+    }
+    if (paused) return;
+    ev_us += d;
+    if (active) active_w = w, active_ev = ev_us, idle_since = 0;
+    else idle_since++;
+    uint64_t now = plat_now_ns();
+    if (ft_last_ns && ft_shot_flag) ft_shot++;
+    else if (ft_last_ns && !active) {   // held until activity follows or the clock pauses
+        if (ft_nheld == FT_HELD) ft_add(ft_held[0]), memmove(ft_held, ft_held + 1, sizeof ft_held[0] * (FT_HELD - 1)), ft_nheld--;
+        ft_held[ft_nheld++] = now - ft_last_ns;
+    } else if (ft_last_ns) {
+        for (int i = 0; i < ft_nheld; i++) ft_add(ft_held[i]);
+        ft_nheld = 0;
+        ft_add(now - ft_last_ns);
+    }
+    ft_shot_flag = 0;
+    ft_last_ns = now;
+}
+
+// Whether this run wants the event clock: it takes shots by the clock or by the running event time, or writes the cutscene
+// log, whose lines start with the clock.
+static int clock_wanted(void) {
+    const char *s = cfg_get("XC3_SHOTS"), *l = cfg_get("XC3_EVENT_LOG");
+    return (s && (s[0] == 'e' || s[0] == 'v')) || (l && *l && strcmp(l, "0"));
+}
+
+static void clock_init(void) {
+    int set = rt_patch_set("evclock");
+    if (set < 0) return;
+    rt_register_host((uint64_t)(uintptr_t)rt_patch_page() + UPDATE_HOOK, update_count);
+    if (!rt_config()->event_theater || !clock_wanted()) return;
+    rt_patch_switch(set, 1), clock_on = 1;
+    rt_log("event theater: patch set evclock on (the event clock runs)");
+}
+
 // boot.c, before hostfn_seal.
 void event_theater_init(void) {
+    clock_init();
     if (!rt_config()->event_theater) return;
     params = mem_kernel_alloc(PARAMS_SIZE, 16);
     hook_addr = hostfn_register("<event theater title>", title_hook);
@@ -301,6 +468,12 @@ void event_theater_init(void) {
 
 static void finish(int code, const char *why) {
     cover = 0;
+    ft_drop_held();
+    ft_log();
+    if (ev_us >= 0) {
+        log_last_activity(", the run ends");
+        rt_log("event theater: the event clock ends at %.3f s", ev_us / 1e6);
+    }
     rt_log("event theater: %s; the run ends", why);
     rt_finish_run(code);
 }
@@ -349,6 +522,7 @@ static void tick(uint32_t word, uint32_t screen) {
     // and with the loading icon, and a movie event's pictures only show after it (scenarios 1, 2 and 4: 0.2 to 0.6 s).
     // From there the display shows the event's own picture: an in-engine event's characters, a movie's first picture.
     // SCREEN_GONE_WAIT_NS after the event began, and COVER_MAX_NS before it, end the cover whatever the screen shows.
+    if (clock_on) event_clock(playing, word, screen);
     gone = playing && !screen ? gone + 1 : 0;
     int shown = gone >= SCREEN_GONE_PRESENTS;
     if (cover && (shown || (playing ? now - play_ns > SCREEN_GONE_WAIT_NS : now - cover_ns > COVER_MAX_NS))) {

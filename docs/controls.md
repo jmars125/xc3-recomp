@@ -124,6 +124,14 @@ The run needs no save and refuses a mode (`--selftest` and the like). The title'
 
 The tool reads the game's state through the object the real-time step keeps (patch set `realtime`, `XC3_REALTIME`, on by default): with that set off the run ends with code 1 after 5 minutes. The profile needs to hold a save: with none, the game stops at its first-boot autosave notice and the scenario never begins.
 
+### Screenshots by the event clock
+
+`XC3_SHOTS=e<lo>-<hi>:<step>` takes screenshots of an `--event-theater` run by the scenario's event clock (`event_theater.c` `event_theater_clock_us`), the way `XC3_SHOTS=w` takes them by the world clock, so runs at different frame rates are captured at the same moments of a cutscene. The clock is the game time the cutscene has been on screen, counted from the first present after its event began that finds the loading screen gone. Loads are left out, and so are the waits between the parts of a scenario: after 100 ms of game time with no event update and no movie frame the clock holds where the last one left it, until one comes again (each pause is logged, and the clock's final value too). Those waits last longer at 30 fps than uncapped, and longer when the data is not in the file cache. The shots go to `XC3_SHOTS_DIR` (default the current folder), 480x270 (`XC3_SHOTS_FULL=1` for the full size).
+
+Shot `e<k>.png` is the first present at or after `lo + k * step` seconds, so the same name holds the same moment of the cutscene in runs at any frame rate, and each shot is logged with the clock value it was due at and the one it was taken at (`shot: e00012 due at 12.000 s of the event clock, taken at 12.033 s (present 1301)`). `XC3_SHOTS_NEAR=<s>[,<s>...]` adds shots those offsets before and after each step (`e<k>-m250.png`, `e<k>-p250.png`, in milliseconds; up to half the step), so a comparison between runs can measure how far apart an event lands. A run that takes shots by the clock also logs the frame times while the clock runs, leaving out the presents a shot was taken in and the frame that tears an event down, and the clock's value at the last present with activity.
+
+The event clock counts the game's event updates, which a patch set (`evclock`, `recomp/patches-upd.txt`) makes visible; the run switches it on when `XC3_SHOTS` starts with `e` or `v`, or when `XC3_EVENT_LOG` is on, and it is off otherwise. The set only counts: the game's frame time for the event is the product it makes itself.
+
 ## RenderDoc capture (blocked)
 
 `XC3_RDOC=<frame>[,...]` (`runtime/rdoc_win.c`; `XC3_RDOC_DIR`, `XC3_RDOC_DLL`) loads RenderDoc before `vkCreateInstance`. RenderDoc hides `VK_EXT_external_memory_host`, which the back end requires for guest pool imports (`runtime/vk_memory.c`), so device creation fails under it. A capture needs a copy-based pool fallback first.

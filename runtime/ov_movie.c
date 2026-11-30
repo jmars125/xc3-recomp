@@ -85,6 +85,8 @@ static MovieGuest G;
 static volatile int32_t g_ready;
 static PlatMutex g_init = PLAT_MUTEX_INIT;
 static Movie *g_movies[MAX_MOVIES];
+static volatile int64_t g_last_frame_ns;        // host time of the last movie frame handed to the game (movie_last_frame_ns)
+int64_t movie_last_frame_ns(void) { return plat_cas64(&g_last_frame_ns, 0, 0); }
 static volatile int32_t g_count;                // live host decoders: movie_tick returns at once when 0
 static PlatMutex g_lock = PLAT_MUTEX_INIT;        // lock order: g_lock, then Movie.mu
 static uint64_t (*g_clock)(void) = kern_now_ns;
@@ -407,6 +409,7 @@ static void release_due(Movie *m, uint64_t now) {
     m->ready[m->nready++] = d;
     m->st.handed++;
     m->owed |= 1u << MOVIE_EV_OUTPUT;
+    if (!(d.flags & MOVIE_FLAG_EOS)) plat_xchg64(&g_last_frame_ns, (int64_t)now);
 }
 
 void movie_tick(Cpu *c) {

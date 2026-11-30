@@ -282,6 +282,8 @@ int gfx_frame_gen_factor(void);                            // shown frames per d
 int64_t frame_step_world_us(void);                         // game time since the loaded save's first frame, -1 before
                                                            // (XC3_FPS_LIMIT, live)
 uint64_t frame_step_ticks(void);                           // game time since the first present in 60 Hz ticks (input scripts)
+uint64_t frame_step_game_us(void);                         // game time stepped since the first present, in us
+int64_t movie_last_frame_ns(void);                         // host time of the last movie frame handed over (ov_movie.c)
 // In-launch A/B measurement: XC3_AB=<seconds> splits the world clock (frame_step_world_us) into blocks of that much
 // game time in the order A B B A (repeated); rt_ab() is 1 in the B blocks, 0 in A blocks, before the world clock and
 // without XC3_AB. rt_knob(name, def) reads the switch
@@ -310,6 +312,8 @@ void event_theater_init(void);                             // boot.c, before hos
 void event_theater_present(void);                          // nvnQueuePresentTexture, after frame_step_present: start the
                                                            // scenario, end the run after it
 int event_theater_cover(void);                             // 1 while the host presents are skipped (nvn_api_obj.c)
+int64_t event_theater_clock_us(void);                      // ... game time the scenario has been on screen, loads left out; -1 before
+void event_theater_shot_taken(void);                       // ... boot.c: a shot was taken in this present (left out of the frame times)
 // Modes of xc3.exe. main.c has run mem_init and parsed the paths; each mode calls ldr_load itself if it needs the
 // modules, registers its host functions, then seals (hostfn_seal, or implicitly at the first rt_call). Return the
 // process exit code.
