@@ -328,13 +328,21 @@ static void hang_note_present(void) {
 
 // A --seconds run ends at the first present after the world clock (game time since the save's first frame,
 // frame_step_world_us) passed S seconds, so a run covers the same game time at any frame rate; any other frame is
-// counted by the back end only.
+// counted by the back end only. A run that asked for its end (rt_finish_run, --event-theater) ends the same way at the
+// first present after the request, with the exit code it gave.
+static volatile int32_t finish_asked, finish_code;
+
+void rt_finish_run(int code) {
+    finish_code = code;
+    plat_xchg32(&finish_asked, 1);
+}
+
 void rt_frame_presented(const tex_t *t, uint64_t n) {
     const RtConfig *cfg = rt_config();
     hang_note_present();
-    series_shot(t, n);
+    if (!event_theater_cover()) series_shot(t, n);   // a present --event-theater kept off the display is not saved
     int64_t w = cfg->seconds ? frame_step_world_us() : -1;
-    if (w < 0 || (double)w < cfg->seconds * 1e6) return;
+    if (!finish_asked && (w < 0 || (double)w < cfg->seconds * 1e6)) return;
     if (cfg->shot) save_shot(t, cfg->shot);
     GfxStats g = gfx_stats();
     rt_logf("boot: frames %llu presented (nvn calls %llu, distinct %llu, unimplemented %llu, validation errors %llu, "
@@ -349,7 +357,7 @@ void rt_frame_presented(const tex_t *t, uint64_t n) {
     vk_pipeline_save();   // no-op without the Vulkan back end
     prof_write();
     fflush(stderr);
-    plat_exit(0);
+    plat_exit(finish_asked ? finish_code : 0);
 }
 
 // ---- steps 9-14
@@ -385,6 +393,7 @@ void rt_boot(void) {
     ldr_load(rt_config()->exefs);
     rt_patches_init();
     frame_step_init();
+    event_theater_init(); // --event-theater: a scenario played from the title's update
     tour_init();
     ether_orbs_init();
     mod_archive_boot();

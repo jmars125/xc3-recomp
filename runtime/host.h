@@ -294,13 +294,22 @@ int rt_knob(const char *name, const char *def);
 void frame_step_present(uint64_t display_ns, int interval); // nvnQueuePresentTexture: the frame's display time and
                                                            // present interval (60 Hz ticks)
 // ---- boot (boot.c, main.c)
-typedef struct { const char *exefs, *romfs, *profile; int boot; double seconds; const char *shot, *gpu; } RtConfig;
+typedef struct { const char *exefs, *romfs, *profile; int boot; double seconds; const char *shot, *gpu;
+                 unsigned event_theater; } RtConfig;
                                                            // romfs: directory with romfs.bin and index.json;
                                                            // frames: --frames N (0 = no limit); shot: --shot
-                                                           // PATH; gpu: XC3_GPU
+                                                           // PATH; gpu: XC3_GPU; event_theater: --event-theater's
+                                                           // scenario ID, 0 for none (event_theater.c)
 const RtConfig *rt_config(void);
 void rt_boot_event(const char *what, Cpu *c, const char *detail);   // checkpoint log; "nvn" ends --boot
 void rt_boot(void);                                        // boot.c
+void rt_finish_run(int code);                              // boot.c: end the run at the next present, as a --seconds run
+                                                           // ends, with this exit code
+// ---- --event-theater (event_theater.c)
+void event_theater_init(void);                             // boot.c, before hostfn_seal
+void event_theater_present(void);                          // nvnQueuePresentTexture, after frame_step_present: start the
+                                                           // scenario, end the run after it
+int event_theater_cover(void);                             // 1 while the host presents are skipped (nvn_api_obj.c)
 // Modes of xc3.exe. main.c has run mem_init and parsed the paths; each mode calls ldr_load itself if it needs the
 // modules, registers its host functions, then seals (hostfn_seal, or implicitly at the first rt_call). Return the
 // process exit code.

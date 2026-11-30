@@ -101,6 +101,29 @@ A test tool that reaches the field of every region without anyone playing (`runt
 
 The tour records every pipeline and shader variant it meets in `pipeline-keys.bin` and `shader-answers.bin` next to the exe. `tools/pipeline_list.py merge --keys <pipeline-keys.bin>... --answers <shader-answers.bin>...` adds them to the lists the setup ships (`tools/data/pipeline-keys-xc3-2.2.1.bin.gz`, `tools/data/shader-variants-xc3-2.2.1.bin.gz`): `tools/prepare_shaders.py` translates the variants at install and appends the pipelines to the install's `pipeline-keys.bin`, which the boot prewarm builds, so a first visit meets its pipelines built. Neither list holds game code: a record is Vulkan state and shader hashes. Played installs merge the same way.
 
+## Event Theater
+
+`--event-theater <ID>` plays one Event Theater scenario and exits when its cutscene is over, with no controller, no title screen and no Event Theater menu (`runtime/event_theater.c`). It is a test tool for cutscenes: a scenario is a repeatable, short way to a given in-engine event, at any frame rate.
+
+```
+xc3 --event-theater 2          a scenario that is in-engine events only
+xc3 --event-theater 4          a scenario that plays a prerendered movie, then an in-engine event
+```
+
+The ID is the scenario's ID in the game's `MNU_EventTheater_scn` table: 1 to 281 from the RomFS alone, 1 to 288 with the add-ons. `tools/event_theater_list.py` writes the list from the game's own files, one line per scenario with its title, whether it plays prerendered movies, and its events:
+
+```
+.venv-py314\Scripts\python tools\event_theater_list.py build\extracted\upd\romfs build\extracted\upd\aoc > build\upd\event_theater.txt
+```
+
+The output holds text from the game's tables, so it stays under `build\` and is not part of the repository.
+
+A scenario plays its first event and every event that event's `linkID` chain leads to. An event is a prerendered movie when a movie file carries its name (`ev01005100` plays `movie/mv01005100.webm`); every other event is drawn in-engine. With the add-ons 8 of the 288 IDs are empty entries with no event, and `--event-theater` exits with code 1 on them. The Future Redeemed scenarios (IDs 400 on) are not reachable: the game reads them only in Future Redeemed mode.
+
+The run needs no save and refuses a mode (`--selftest` and the like). The title's world loads as usual under the boot loading screen; then, in the title's update, the runtime makes the transition the title's menu makes when Event Theater is chosen, without opening the menu, and starts the scenario with the call the menu makes. While the title fades in and the scenario loads, the host presents are skipped until the scenario's event has begun and the game's loading screen is gone, so the display goes from the loading screen straight to the cutscene's first picture, a movie's as well as an in-engine event's. The hidden frames still end in the back end without a picture, so the game waits for the GPU as it does when they are shown. The run exits 0.25 s after the game's event flags clear, as a `--seconds` run exits (saves flushed, pipeline cache written), with code 0, or with code 1 when the scenario does not exist or never starts (`event theater: no scenario 999 (the main table has ids 1 to 288)`).
+
+The tool reads the game's state through the object the real-time step keeps (patch set `realtime`, `XC3_REALTIME`, on by default): with that set off the run ends with code 1 after 5 minutes. The profile needs to hold a save: with none, the game stops at its first-boot autosave notice and the scenario never begins.
+
 ## RenderDoc capture (blocked)
 
 `XC3_RDOC=<frame>[,...]` (`runtime/rdoc_win.c`; `XC3_RDOC_DIR`, `XC3_RDOC_DLL`) loads RenderDoc before `vkCreateInstance`. RenderDoc hides `VK_EXT_external_memory_host`, which the back end requires for guest pool imports (`runtime/vk_memory.c`), so device creation fails under it. A capture needs a copy-based pool fallback first.

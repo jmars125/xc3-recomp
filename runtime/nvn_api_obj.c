@@ -744,9 +744,14 @@ NVN_API(nvnQueuePresentTexture) {
     const tex_t *t = (const tex_t *)o->tex[idx];
     uint64_t period = present_period(o), now = kern_now_ns();
     uint64_t slot = now + pace(&o->pace, now, period);
-    uint64_t done = gfx_backend()->present(t, o->crop, slot);
+    // --event-theater hides the presents from the title's fade-in to the scenario's first frame (event_theater.c): the
+    // display keeps the boot loading screen. The frame still ends in the back end without a picture, so the acquire
+    // below waits for it as for any other: a present skipped outright returns no fence, and the game would run ahead of
+    // the GPU by up to the replay queue.
+    uint64_t done = gfx_backend()->present(event_theater_cover() ? NULL : t, o->crop, slot);
     o->done[idx] = done;
     o->avail[idx] = cfg_bool("XC3_FRAME_QUEUE") ? slot : slot + period;
     frame_step_present(slot, o->interval);   // frame_rate.c: the real-time step follows the display times
+    event_theater_present();   // --event-theater: the scenario's start and end follow the game's state at each present
     rt_frame_presented(t, o->presents);
 }
