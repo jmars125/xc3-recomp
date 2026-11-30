@@ -236,6 +236,9 @@ static void save_shot(const tex_t *t, const char *path) {
 // time on screen since the scenario's event began, loads left out), saved as e<k>.png for the k-th step, so the same
 // name holds the same moment of the cutscene in runs at any frame rate; each is logged with the clock value it was due
 // at and the one it was taken at; XC3_SHOTS_NEAR (below) adds neighbours.
+// XC3_SHOTS=v<lo>-<hi>:<step> does the same by the running event time (event_theater.c event_theater_vtime_us: the
+// events' own time, the parts' lengths added up), so a run at any frame rate takes e<k> at the same moment of the
+// cutscene even where the clock gained time at a part change; it needs XC3_EVENT_LOG=1.
 static void shot_write(const tex_t *t, const char *path, int full) {
     int fmt = t->d.format;
     int bgra = fmt == NVN_FORMAT_BGRA8 || fmt == NVN_FORMAT_BGRA8_SRGB;
@@ -281,6 +284,13 @@ static void series_shot(const tex_t *t, uint64_t n) {
         else if (e && e[0] == 'e' && sscanf(e + 1, "%lf-%lf:%lf", &wl, &wh, &ws) == 3 && ws > 0)   // event clock
             world = 2, lo = (unsigned long long)(wl * 1e6), hi = (unsigned long long)(wh * 1e6),
             step = (unsigned long long)(ws * 1e6), next = lo;
+        else if (e && e[0] == 'v' && sscanf(e + 1, "%lf-%lf:%lf", &wl, &wh, &ws) == 3 && ws > 0) {   // running event time
+            world = 3, lo = (unsigned long long)(wl * 1e6), hi = (unsigned long long)(wh * 1e6),
+            step = (unsigned long long)(ws * 1e6), next = lo;
+            const char *lg = cfg_get("XC3_EVENT_LOG");
+            if (!lg || !strcmp(lg, "0"))   // the parts come from the cutscene log's event begin hook
+                rt_log("boot: XC3_SHOTS=v needs XC3_EVENT_LOG=1 (the parts of the scenario are found by it): no shots"), hi = 0, world = 0;
+        }
         else if (!e || sscanf(e, "%llu-%llu:%llu", &lo, &hi, &step) != 3 || !step) hi = 0;
         dir = cfg_get("XC3_SHOTS_DIR") ? cfg_get("XC3_SHOTS_DIR") : ".";
         if (hi) plat_file_mkdir_p(dir);
@@ -316,6 +326,7 @@ static void series_shot(const tex_t *t, uint64_t n) {
         }
         // 1 ms of slack: thirty 1/30 s steps sum to a hair under a second (the steps are whole microseconds).
         int64_t w = event_theater_clock_us(), ws = w + 1000;
+        if (world == 3) w = event_theater_vtime_us(), ws = w + 1000;
 #define SHOT_DUE(k_, j_) ((int64_t)lo + (k_) * (int64_t)step + offs[j_])
         if (w < 0 || ws < SHOT_DUE(k, j) || SHOT_DUE(k, j) > (int64_t)hi) return;
         // Every due time this present has reached: the latest is taken (with any that fall due at the same moment);
@@ -333,6 +344,14 @@ static void series_shot(const tex_t *t, uint64_t n) {
             char sfx[16] = "";
             int64_t o = offs[tj[i]];
             if (o) snprintf(sfx, sizeof sfx, "-%c%03lld", o < 0 ? 'm' : 'p', (long long)((o < 0 ? -o : o) / 1000));
+            if (world == 3) {   // the part and the event's own time in it, so runs line up even where a part repeats
+                char pn[40];
+                int64_t in_part;
+                int part = event_theater_part_info(pn, sizeof pn, &in_part);
+                rt_log("shot: e%05lld%s due at %.3f s of the running event time, taken at %.3f s (present %llu), part %d %s event time %.3f s, event clock %.3f s",
+                       (long long)tk[i], sfx, SHOT_DUE(tk[i], tj[i]) / 1e6, w / 1e6, (unsigned long long)n, part, pn,
+                       in_part / 1e6, event_theater_clock_us() / 1e6);
+            } else
             rt_log("shot: e%05lld%s due at %.3f s of the event clock, taken at %.3f s (present %llu)", (long long)tk[i], sfx,
                    SHOT_DUE(tk[i], tj[i]) / 1e6, w / 1e6, (unsigned long long)n);
             char path[PLAT_PATH_MAX];

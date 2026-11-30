@@ -317,6 +317,10 @@ void event_theater_shot_taken(void);                       // ... boot.c: a shot
 void event_log_init(void);                                 // event_log.c: patch set evlog (XC3_EVENT_LOG), before hostfn_seal
 void event_log_event_name(uint64_t ev, char *out, size_t cap);   // ... the name of an event object, "" when unknown
 void event_log_note(const char *fmt, ...) __attribute__((format(printf, 1, 2)));   // ... a line in the cutscene log, when it is on
+int64_t event_theater_vtime_us(void);                      // ... the running event time (XC3_SHOTS=v): earlier parts' lengths plus the current part's event time; -1 before
+int event_theater_part_info(char *name, unsigned cap, int64_t *in_part_us);   // ... the current part's index (-1 before), event name and event time
+void event_theater_part_begin(const char *name);           // ... event_log.c tracks_pass: a new event of the chain begins updating
+void event_theater_part_time(uint64_t player, float t);    // ... event_log.c sync_step: an event's own time after an update (the player that stepped it)
 // Modes of xc3.exe. main.c has run mem_init and parsed the paths; each mode calls ldr_load itself if it needs the
 // modules, registers its host functions, then seals (hostfn_seal, or implicitly at the first rt_call). Return the
 // process exit code.

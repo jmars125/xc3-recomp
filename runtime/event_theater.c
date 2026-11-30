@@ -325,6 +325,62 @@ static void update_count(Cpu *c) {
     c->v[0] = w;   // as the fmul it replaces, which clears the rest of the vector register
 }
 
+// The running event time (XC3_SHOTS=v<lo>-<hi>:<step>, boot.c series_shot): where the cutscene is, counted in the
+// events' own time instead of the game steps the clock above sums. Within a part (an event of the scenario's chain) it
+// is the event's time (event_log.c sync_step, the frame block's +0x10), which follows the sound and so differs from the
+// clock by the jumps an event makes when it waits for a movie or sound; each new event that begins updating
+// (event_log.c tracks_pass) adds the length of the part before it, the last time that part's event reached. It
+// therefore stands still where the event time does (between parts, a movie, a hold) and never goes back, so a shot
+// schedule on it takes every due position once, and two runs at different frame rates reach the same position at the
+// same point of the cutscene. Events that begin before the event clock starts (the title's own) only rename the first
+// part. The values are written by the game thread and read by the present thread; a torn pair is one frame stale.
+static _Atomic int64_t v_base_us, v_cur_us;   // the parts before, and the current part's event time so far
+static _Atomic int v_part = -1;
+static char v_name[40];
+static uint64_t v_player, v_prev_player;   // the player that steps the current part's event, and the previous part's
+
+void event_theater_part_begin(const char *name) {
+    int part = atomic_load_explicit(&v_part, memory_order_relaxed);
+    int64_t cur = atomic_load_explicit(&v_cur_us, memory_order_relaxed);
+    if (ev_us >= 0 && part >= 0 && cur > 0) {   // a part that ran (an event that begins and moves no time is only renamed)
+        atomic_store_explicit(&v_base_us, atomic_load_explicit(&v_base_us, memory_order_relaxed) + cur, memory_order_relaxed);
+        atomic_store_explicit(&v_cur_us, 0, memory_order_relaxed);
+        part++;
+    } else if (part < 0) {
+        part = 0;
+    }
+    // The new event's player is the first one that steps after this begin and is not the previous part's: the previous
+    // event goes on updating for a few frames (its player's time stands where it ended) and must not move the new part.
+    v_prev_player = v_player ? v_player : v_prev_player;
+    v_player = 0;
+    snprintf(v_name, sizeof v_name, "%s", name);
+    atomic_store_explicit(&v_part, part, memory_order_release);
+}
+
+void event_theater_part_time(uint64_t player, float t) {
+    if (ev_us < 0 || t < 0 || atomic_load_explicit(&v_part, memory_order_relaxed) < 0) return;
+    if (!v_player) {
+        if (player == v_prev_player) return;
+        v_player = player;
+    } else if (player != v_player) {
+        return;
+    }
+    int64_t us = (int64_t)((double)t * 1e6 + 0.5);
+    if (us > atomic_load_explicit(&v_cur_us, memory_order_relaxed)) atomic_store_explicit(&v_cur_us, us, memory_order_relaxed);
+}
+
+int64_t event_theater_vtime_us(void) {
+    if (ev_us < 0 || atomic_load_explicit(&v_part, memory_order_acquire) < 0) return -1;
+    return atomic_load_explicit(&v_base_us, memory_order_relaxed) + atomic_load_explicit(&v_cur_us, memory_order_relaxed);
+}
+
+int event_theater_part_info(char *name, unsigned cap, int64_t *in_part_us) {
+    int part = atomic_load_explicit(&v_part, memory_order_acquire);
+    snprintf(name, cap, "%s", part >= 0 ? v_name : "");
+    *in_part_us = atomic_load_explicit(&v_cur_us, memory_order_relaxed);
+    return part;
+}
+
 // Frame times while the event clock runs: the wall time between presents, in 0.1 ms bins, logged at the end of the run
 // (finish). A present that a screenshot was taken in or after (boot.c series_shot: a GPU finish, a readback and a PNG
 // encode on the present path) is left out, and so is the first present after a load. A frame in which no event updated
@@ -473,6 +529,12 @@ static void finish(int code, const char *why) {
     if (ev_us >= 0) {
         log_last_activity(", the run ends");
         rt_log("event theater: the event clock ends at %.3f s", ev_us / 1e6);
+        char pn[40];
+        int64_t in_part;
+        int part = event_theater_part_info(pn, sizeof pn, &in_part);
+        if (part >= 0)
+            rt_log("event theater: the running event time ends at %.3f s, in part %d %s at %.3f s", event_theater_vtime_us() / 1e6,
+                   part, pn, in_part / 1e6);
     }
     rt_log("event theater: %s; the run ends", why);
     rt_finish_run(code);

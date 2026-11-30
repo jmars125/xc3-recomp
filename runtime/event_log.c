@@ -259,6 +259,7 @@ static void tracks_pass(Cpu *c) {
         char evname[32] = "";
         event_log_event_name(ev, evname, sizeof evname);
         line(et, "event %#llx begin %s, tracks %d", (unsigned long long)ev, evname[0] ? evname : "?", e->ntracks);
+        event_theater_part_begin(evname[0] ? evname : "?");   // the running event time of XC3_SHOTS=v
         for (int i = 0; i < e->ntracks; i++) {
             char nm[40] = "";
             uint64_t el = data_element(root, q(e->t[i].track + 0x50));
@@ -279,6 +280,7 @@ static void sync_step(Cpu *c) {
     float t0 = f(blk + 0x10), step = f(player + 0x58);
     fn(c);
     float t1 = f(blk + 0x10);
+    event_theater_part_time(player, t1);   // the running event time of XC3_SHOTS=v (event_theater.c)
     if (!enabled()) return;
     static int32_t seg = -1;
     static int held;
