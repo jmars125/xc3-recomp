@@ -272,9 +272,12 @@ static void cond_init(void) {
     if (set < 0) return;
     rt_register_host((uint64_t)(uintptr_t)rt_patch_page() + COND_PICK_HOOK, cond_pick);
     rt_register_host((uint64_t)(uintptr_t)rt_patch_page() + COND_END_HOOK, cond_end);
-    if (!rt_config()->event_theater || !(weather_opt().kind || time_opt() >= 0)) return;
-    rt_patch_switch(set, 1);
-    rt_log("event theater: patch set evcond on (XC3_EVENT_WEATHER or XC3_EVENT_CLOCK given)");
+    // Only for --event-theater runs that are given an option: rt_patches_init reads XC3_EVENT_COND from the environment and
+    // the settings file, and this overrides it either way.
+    int on = rt_config()->event_theater && (weather_opt().kind || time_opt() >= 0);
+    if (rt_patch_enabled(set) && !on) rt_log("event theater: XC3_EVENT_COND is ignored: patch set evcond is only for --event-theater runs");
+    rt_patch_switch(set, on);
+    if (on) rt_log("event theater: patch set evcond on (XC3_EVENT_WEATHER or XC3_EVENT_CLOCK given)");
 }
 
 // A loaded BDAT table, as FUN_00d1269c reads it: row count at +0xc, first ID at +0x10, rows at +0x20, row size at
@@ -675,8 +678,13 @@ static void clock_init(void) {
     int set = rt_patch_set("evclock");
     if (set < 0) return;
     rt_register_host((uint64_t)(uintptr_t)rt_patch_page() + UPDATE_HOOK, update_count);
-    if (!rt_config()->event_theater || !clock_wanted()) return;
-    rt_patch_switch(set, 1), clock_on = 1;
+    // The set is only for --event-theater runs: rt_patches_init reads XC3_EVENT_UPDATES from the environment and the
+    // settings file, and this overrides it either way.
+    int on = rt_config()->event_theater && clock_wanted();
+    if (rt_patch_enabled(set) && !on) rt_log("event theater: XC3_EVENT_UPDATES is ignored: patch set evclock is only for --event-theater runs");
+    rt_patch_switch(set, on);
+    if (!on) return;
+    clock_on = 1;
     movie_track_frames(1);   // the movie frames the clock tells activity by are only timestamped in these runs
     rt_log("event theater: patch set evclock on (the event clock runs)");
 }

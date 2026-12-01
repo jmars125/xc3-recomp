@@ -292,6 +292,10 @@ static void series_shot(const tex_t *t, uint64_t n) {
                 rt_log("boot: XC3_SHOTS=v needs XC3_EVENT_LOG=1 (the parts of the scenario are found by it): no shots"), hi = 0, world = 0;
         }
         else if (!e || sscanf(e, "%llu-%llu:%llu", &lo, &hi, &step) != 3 || !step) hi = 0;
+        if (world >= 2 && !rt_config()->event_theater) {   // the clocks of e and v exist only in an --event-theater run
+            rt_log("boot: XC3_SHOTS=%c needs --event-theater: no shots", e[0]);
+            hi = 0, world = 0;
+        }
         dir = cfg_get("XC3_SHOTS_DIR") ? cfg_get("XC3_SHOTS_DIR") : ".";
         if (hi) plat_file_mkdir_p(dir);
         parsed = 1;

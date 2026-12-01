@@ -10,7 +10,7 @@ plays prerendered movies, from the game's own extracted files (`build\` holds th
 
 ## The cutscene log
 
-`XC3_EVENT_LOG=1` (patch set `evlog`, `runtime/event_log.c`, off by default) writes one `evlog` line per thing an
+`XC3_EVENT_LOG=1` (patch set `evlog`, `runtime/event_log.c`) is a diagnostic: it is off by default, it works in normal play as well as under `--event-theater` (the clock in front of each line is -1 outside it), and it is not needed to play. It writes one `evlog` line per thing an
 in-engine event does, with the `--event-theater` event clock and the event's own time in front (the clock is -1 outside
 `--event-theater`, and the clock runs only while the patch set `evclock` is on, which `XC3_EVENT_LOG` switches on):
 
