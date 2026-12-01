@@ -30,12 +30,14 @@
 #include "vk.h"
 
 #include <float.h>
+#include <math.h>
 #include <stdbool.h>
 #include <stdio.h>
 #include <string.h>
 #include <wchar.h>
 
 #include "cfg.h"
+#include "dispatch.h"
 #include "host.h"
 #include "platform/platform.h"
 // ffx_api.h marks its entry points __declspec(dllexport) on every target; only the function pointer types are used
@@ -440,13 +442,18 @@ static void game_out_fill(VkCtx *c, VkCommandBuffer cb, const VkTupImage *g, uin
     barrier(cb, T.out.image, VK_IMAGE_ASPECT_COLOR_BIT, G, G, XF, VK_ACCESS_2_TRANSFER_READ_BIT, ALL, VK_ACCESS_2_MEMORY_READ_BIT);
 }
 
+static volatile int halton_off;
+
 int vk_tup_record(VkCommandBuffer cb, const VkTupFrame *f) {
     VkCtx *c = vk_ctx();
     if (!T.tried) init(c);
     int mode = vk_tup_mode();
-    if (!T.ok || mode == VK_TUP_OFF || f->color.format != VK_FORMAT_R8G8B8A8_UNORM ||
-        (!f->own_out && f->out.format != VK_FORMAT_R8G8B8A8_UNORM))
+    if (mode == VK_TUP_OFF) return 0;
+    if (!T.ok || f->color.format != VK_FORMAT_R8G8B8A8_UNORM ||
+        (!f->own_out && f->out.format != VK_FORMAT_R8G8B8A8_UNORM)) {
+        __atomic_store_n(&halton_off, 1, __ATOMIC_RELEASE);
         return 0;
+    }
     uint32_t rw = f->color.w, rh = f->color.h, ow = f->out.w, oh = f->out.h;
     if (f->rw && f->rh) {   // the game's dynamic resolution drew a smaller scene into the same targets
         static uint32_t lw, lh;
@@ -455,9 +462,14 @@ int vk_tup_record(VkCommandBuffer cb, const VkTupFrame *f) {
         lw = f->rw, lh = f->rh;
         rw = f->rw, rh = f->rh;
     }
-    if (f->depth.w < rw || f->depth.h < rh || f->motion.w < rw || f->motion.h < rh || !ensure_images(c, rw, rh, ow, oh))
+    if (f->depth.w < rw || f->depth.h < rh || f->motion.w < rw || f->motion.h < rh || !ensure_images(c, rw, rh, ow, oh)) {
+        __atomic_store_n(&halton_off, 1, __ATOMIC_RELEASE);
         return 0;
-    if (mode == VK_TUP_FSR3 && !ensure_ffx(c)) return 0;
+    }
+    if (mode == VK_TUP_FSR3 && !ensure_ffx(c)) {
+        __atomic_store_n(&halton_off, 1, __ATOMIC_RELEASE);
+        return 0;
+    }
     if (mode != T.mode) T.reset = 1, T.mode = mode;   // the other upscaler's history is not this one's
     unsigned s = T.slot++ % SLOTS;
     for (int k = 0; k < 3; k++)
@@ -466,7 +478,10 @@ int vk_tup_record(VkCommandBuffer cb, const VkTupFrame *f) {
     sv[0] = src_view(c, &f->color, f->color.format, VK_IMAGE_ASPECT_COLOR_BIT);
     sv[1] = src_view(c, &f->depth, f->depth.format, VK_IMAGE_ASPECT_DEPTH_BIT);
     sv[2] = src_view(c, &f->motion, f->motion.format, VK_IMAGE_ASPECT_COLOR_BIT);
-    if (!sv[0] || !sv[1] || !sv[2]) return 0;
+    if (!sv[0] || !sv[1] || !sv[2]) {
+        __atomic_store_n(&halton_off, 1, __ATOMIC_RELEASE);
+        return 0;
+    }
 
     const VkPipelineStageFlags2 ALL = VK_PIPELINE_STAGE_2_ALL_COMMANDS_BIT, CS = VK_PIPELINE_STAGE_2_COMPUTE_SHADER_BIT,
                                 XF = VK_PIPELINE_STAGE_2_TRANSFER_BIT;
@@ -570,7 +585,10 @@ int vk_tup_record(VkCommandBuffer cb, const VkTupFrame *f) {
         vk_fg_inputs(cb, &di, &mi, f->jitter, d.cameraNear, d.cameraFovAngleVertical, T.reset, dt, dlss_tagged);
     }
     T.reset = 0;
-    if (!ok) return 0;
+    if (!ok) {
+        __atomic_store_n(&halton_off, 1, __ATOMIC_RELEASE);
+        return 0;
+    }
     if (f->own_out) {   // the caller brings T.out into the frame (vk_tup_result)
         barrier(cb, T.out.image, VK_IMAGE_ASPECT_COLOR_BIT, G, G, CS, VK_ACCESS_2_SHADER_STORAGE_WRITE_BIT, ALL,
                 VK_ACCESS_2_MEMORY_READ_BIT);
@@ -643,4 +661,61 @@ void vk_tup_release(void) {
     if (T.layout) vkDestroyPipelineLayout(c->device, T.layout, NULL);
     if (T.dsl) vkDestroyDescriptorSetLayout(c->device, T.dsl, NULL);
     memset(&T, 0, sizeof T);
+    __atomic_store_n(&halton_off, 0, __ATOMIC_RELEASE);
+}
+
+// ---- gameplay Halton(2,3) camera jitter (patch set tup_jitter, XC3_TUP_HALTON)
+#define TUP_JITTER_HOOK 0xf30   // patch page offset of tup_jitter_hook (patches-upd.txt, @call:f30)
+
+static float halton_seq(uint32_t i, uint32_t base) {
+    float f = 1.0f, r = 0.0f;
+    while (i > 0) {
+        f /= (float)base;
+        r += f * (float)(i % base);
+        i /= base;
+    }
+    return r;
+}
+
+static void tup_jitter_hook(Cpu *c) {
+    if (vk_tup_mode() == VK_TUP_OFF || __atomic_load_n(&halton_off, __ATOMIC_ACQUIRE)) return;
+    if (c->x[20] != 0) return;   // main 3D view only
+    uint64_t scene_cfg = c->x[23];
+    uint64_t view = c->x[9];
+    if (!scene_cfg || !view) return;
+    // Only override gameplay 2x2 TUP mode (scene_cfg + 0x20b0 != 0); cutscenes already use XC3's Halton(2,3) table.
+    if (!*(const uint8_t *)(uintptr_t)(scene_cfg + 0x20b0)) return;
+    uint32_t rw = *(const uint32_t *)(uintptr_t)(view + 0x34);
+    uint32_t rh = *(const uint32_t *)(uintptr_t)(view + 0x38);
+    if (rw < 320 || rh < 180) return;
+
+    unsigned out[2], scene[2];
+    res_sizes(out, scene);
+    // AMD FSR 3 / NVIDIA DLSS standard phase count: ceil(8 * (out_w / rw)^2), clamped to [8, 64].
+    float ratio = out[0] > rw ? (float)out[0] / (float)rw : 1.0f;
+    uint32_t phases = (uint32_t)ceilf(8.0f * ratio * ratio);
+    if (phases < 8) phases = 8;
+    if (phases > 64) phases = 64;
+
+    static uint32_t idx;
+    uint32_t phase = idx % phases;
+    idx = (phase + 1) % phases;
+
+    float jx = halton_seq(phase + 1, 2) - 0.5f;
+    float jy = halton_seq(phase + 1, 3) - 0.5f;
+    uint32_t bx, by;
+    memcpy(&bx, &jx, 4);
+    memcpy(&by, &jy, 4);
+    c->v[0] = bx;
+    c->v[1] = by;
+
+    static unsigned logged;
+    if (!logged++ || (cfg_get("XC3_TUP_DEBUG") && logged <= 16))
+        rt_log("vk: temporal upscale: Halton(2,3) gameplay jitter phase %u/%u (%.4f, %.4f) for %ux%u -> %ux%u",
+               phase, phases, jx, jy, rw, rh, out[0], out[1]);
+}
+
+void vk_tup_jitter_init(void) {
+    if (!rt_patch_enabled(rt_patch_set("tup_jitter"))) return;
+    rt_register_host((uint64_t)(uintptr_t)rt_patch_page() + TUP_JITTER_HOOK, tup_jitter_hook);
 }
