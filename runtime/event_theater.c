@@ -73,8 +73,8 @@
 #define EVENT_BITS 0xd00u       // bits 8, 10, 11: an event plays (FUN_00d17f64)
 #define LOAD_BITS 0x80008u      // bits 3 and 19: a load runs
 #define TITLE_BIT 0x100u        // bit 8 also marks the title screen, whose own event it is
-#define HEAP_LO 0x34c000000ull
-#define HEAP_HI 0x34d000000ull  // the title object and its UI screen land in this 16 MiB window of the heap
+#define ROOT_GOT 0x1b70af8      // the game's root object: the pointer stored here (the title object and its screen hang off it)
+#define ROOT_VTABLE 0x1ab7728   // its vtable
 #define COVER_MAX_NS 30000000000ull   // the longest the presents are skipped
 #define SCREEN_WAIT_NS 10000000000ull // the longest the title's UI screen is looked for and told to close
 #define TITLE_WAIT_NS 300000000000ull // the longest the run waits for the title's world to be ready
@@ -335,49 +335,68 @@ static int build_params(Cpu *c, uint64_t handle, unsigned id, int dlc) {
     return 1;
 }
 
-// The title object (vtable TITLE_VTABLE, a title mode at +0x228), or 0. The object lands in a 16 MiB window of the
-// heap; the scan reads it a page at a time (a page the guest has not committed is skipped) and walks it 8 bytes at a time.
-static uint64_t title_object(void) {
-    const uint64_t vt = MOD_MAIN_BASE + TITLE_VTABLE;
-    static uint64_t page[0x1000 / 8];
-    for (uint64_t a = HEAP_LO; a < HEAP_HI; a += sizeof page) {
-        if (!plat_mem_read(a, page, sizeof page)) continue;
-        for (uint64_t i = 0; i < sizeof page / 8; i++) {
-            int32_t mode = 0;
-            if (page[i] != vt || !plat_mem_read(a + i * 8 + 0x228, &mode, 4)) continue;
-            if (mode == 0x11 || mode == 9 || mode == 0xc || mode == 2) return a + i * 8;
-        }
-    }
-    return 0;
+// ---- Finding the title object and its UI screen by pointer paths (2.2.1)
+//
+// Both hang off the game's root object, the one main+0x1b70af8 points to (its vtable is main+0x1ab7728; it is allocated
+// at boot and stays). Read from runs of the title under a pointer search over the guest's heap and image:
+//
+//   title: root +0x28 -> the world's scene object (the one the title's +0x18 names), its +0x68 -> a task group whose +0x50
+//          is the sentinel of an intrusive list with the title in it: a node is {prev, next, ...}, the sentinel's +0 is
+//          the last node and its +8 the first, and the title's node is at title + 8, so the title is the first node - 8.
+//   UI screen: root +0x60 -> the UI manager, its +0x1b0 -> a list of live objects (22 at the title) whose sentinel is
+//          at +8; a screen's node is at screen + 0xa8 (nodes of other kinds sit at other offsets). The title's screen is
+//          the one of SCREEN_VTABLE whose request (+0xc8) is the title's (title+0xb0).
+//
+// An object that is not there yet (before the title exists) reads as 0 and is tried again at the next present; a root
+// object whose vtable is not main+0x1ab7728 means another build of the game, and is reported once.
+static int layout_bad;
+
+static uint64_t rd64(uint64_t a) {
+    uint64_t v = 0;
+    return a && plat_mem_read(a, &v, 8) ? v : 0;
 }
 
-// The first object in [lo, hi) whose first word is vt and whose word at +off is want, or 0. The heap is read 64 KiB
-// at a time (a plat_mem_read is a system call on Linux), a page at a time where a block is not all mapped.
-static uint64_t heap_find(uint64_t lo, uint64_t hi, uint64_t vt, uint64_t off, uint64_t want) {
-    static uint64_t buf[0x10000 / 8];
-    for (uint64_t at = lo; at < hi; at += sizeof buf) {
-        for (uint64_t a = at, step = sizeof buf; a < at + sizeof buf; a += step) {
-            if (!plat_mem_read(a, buf, step)) {
-                if (step == sizeof buf) step = 0x1000, a -= step;   // the same block again, a page at a time
-                continue;
-            }
-            for (uint64_t i = 0; i < step / 8; i++) {
-                uint64_t r = 0;
-                if (buf[i] == vt && plat_mem_read(a + i * 8 + off, &r, 8) && r == want) return a + i * 8;
-            }
-        }
+static uint64_t root_object(void) {
+    uint64_t root = rd64(MOD_MAIN_BASE + ROOT_GOT);
+    if (!root) return 0;
+    uint64_t vt = rd64(root);
+    if (vt != MOD_MAIN_BASE + ROOT_VTABLE) {
+        if (!layout_bad)
+            rt_log("event theater: the game's root object %#llx (main+%#x) has vtable %#llx, not main+%#x: this is not the "
+                   "2.2.1 layout the title is found by", (unsigned long long)root, ROOT_GOT, (unsigned long long)vt,
+                   ROOT_VTABLE);
+        layout_bad = 1;
+        return 0;
+    }
+    return root;
+}
+
+// The title object (vtable TITLE_VTABLE, a title mode at +0x228 the boot handler's phases show), or 0.
+static uint64_t title_object(void) {
+    uint64_t root = root_object();
+    if (!root) return 0;
+    uint64_t group = rd64(rd64(root + 0x28) + 0x68), sentinel = rd64(group + 0x50);
+    if (!sentinel) return 0;
+    uint64_t node = rd64(sentinel + 8);
+    for (int n = 0; node && node != sentinel && n < 16; n++, node = rd64(node + 8)) {
+        int32_t mode = 0;
+        if (rd64(node - 8) != MOD_MAIN_BASE + TITLE_VTABLE || !plat_mem_read(node - 8 + 0x228, &mode, 4)) continue;
+        if (mode == 0x11 || mode == 9 || mode == 0xc || mode == 2) return node - 8;
     }
     return 0;
 }
 
 // The title's UI screen: the object of SCREEN_VTABLE whose request (+0xc8) is the title's (title+0xb0), or 0. The
 // screen's update (FUN_00aa8b6c) returns its byte +0x60, and the UI closes a screen whose update returned 1: choosing
-// Event Theater in the title's menu sets it (FUN_00aaaae8, result 5). The screen was at 0x34d49d810 in a menu run, just
-// past the title's window, so the scan takes the next 16 MiB as well.
+// Event Theater in the title's menu sets it (FUN_00aaaae8, result 5).
 static uint64_t title_screen(uint64_t title) {
-    uint64_t req = 0;
-    if (!plat_mem_read(title + 0xb0, &req, 8) || !req) return 0;
-    return heap_find(HEAP_LO, HEAP_HI + (HEAP_HI - HEAP_LO), MOD_MAIN_BASE + SCREEN_VTABLE, 0xc8, req);
+    uint64_t req = rd64(title + 0xb0), root = root_object();
+    uint64_t list = root ? rd64(rd64(root + 0x60) + 0x1b0) : 0;
+    if (!req || !list) return 0;
+    uint64_t sentinel = list + 8, node = rd64(sentinel + 8);
+    for (int n = 0; node && node != sentinel && n < 64; n++, node = rd64(node + 8))
+        if (rd64(node - 0xa8) == MOD_MAIN_BASE + SCREEN_VTABLE && rd64(node - 0xa8 + 0xc8) == req) return node - 0xa8;
+    return 0;
 }
 
 // The title's Event Theater transition without the menu (see the top of this file). x0 is the title object.
@@ -415,7 +434,7 @@ static int close_title_screen(uint64_t title, uint64_t now) {
         return 1;
     }
     if (!screen) {
-        if (last && now - last < 100000000ull) return 0;   // the scan reads 32 MiB
+        if (last && now - last < 20000000ull) return 0;
         last = now;
         if (!(screen = title_screen(title))) return 0;
         rt_log("event theater: the title's UI screen %#llx found after %.2f s", (unsigned long long)screen,
@@ -720,17 +739,16 @@ static void finish(int code, const char *why) {
 // Once a present: put the hook in the title's record, then follow the scenario's event bits to the end.
 static void tick(uint32_t word, uint32_t screen) {
     cond_clock_tick();
-    static uint64_t title, last, cover_ns, clear_ns, play_ns;
+    static uint64_t title, cover_ns, clear_ns, play_ns;
     static int done, loaded, playing, screen_done, gone;
     uint64_t now = plat_now_ns();
     if (done) return;
     if (started && !failed && !screen_done) screen_done = close_title_screen(title, now);
     if (!installed) {
         if (!(word & TITLE_BIT)) return;
-        if (!title) {
-            if (last && now - last < 250000000ull) return;   // the scan walks 16 MiB: four times a second at most
-            last = now;
-            if (!(title = title_object())) return;
+        if (!title && !(title = title_object())) {
+            if (layout_bad) { done = 1; finish(1, "the game's layout is not the one the title is found by"); }
+            return;
         }
         uint64_t h = 0;
         if (!plat_mem_read(title + 0x58, &h, 8) || (h != MOD_MAIN_BASE + BOOT_FN && h != MOD_MAIN_BASE + IDLE_FN)) return;
