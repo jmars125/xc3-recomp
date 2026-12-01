@@ -24,7 +24,7 @@ from pathlib import Path
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 from tour_list import Archive, Arh, murmur3, tables  # noqa: E402
 
-TITLES_ROWS = 324   # the English menu.bdat table of Event Theater titles: 324 rows or more in 2.2.1, the first "Prologue"
+TITLES_TABLE = 597948922   # murmur3 name of the English menu.bdat table the scenarios' title ids index (324 rows in 2.2.1)
 
 
 class Dlc(Archive):
@@ -69,7 +69,7 @@ def movies(romfs, aoc):
 def titles(archives):
     for t in tables(newest(archives, '/bdat/gb/game/menu.bdat')):
         strs = [c for c in t.cols if c[1] == 7]
-        if t.nrow >= TITLES_ROWS and len(strs) == 1 and t.row(0)[strs[0][0]] == 'Prologue':
+        if t.name == TITLES_TABLE and len(strs) == 1:
             return lambda i: t.row(i - t.base)[strs[0][0]] if t.base <= i < t.base + t.nrow else ''
     return lambda i: ''
 
