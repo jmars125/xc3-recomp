@@ -284,6 +284,7 @@ int64_t frame_step_world_us(void);                         // game time since th
 uint64_t frame_step_ticks(void);                           // game time since the first present in 60 Hz ticks (input scripts)
 uint64_t frame_step_game_us(void);                         // game time stepped since the first present, in us
 int64_t movie_last_frame_ns(void);                         // host time of the last movie frame handed over (ov_movie.c)
+void movie_track_frames(int on);                           // ... only recorded after this (event_theater.c: the event clock's run)
 // In-launch A/B measurement: XC3_AB=<seconds> splits the world clock (frame_step_world_us) into blocks of that much
 // game time in the order A B B A (repeated); rt_ab() is 1 in the B blocks, 0 in A blocks, before the world clock and
 // without XC3_AB. rt_knob(name, def) reads the switch

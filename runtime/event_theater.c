@@ -677,6 +677,7 @@ static void clock_init(void) {
     rt_register_host((uint64_t)(uintptr_t)rt_patch_page() + UPDATE_HOOK, update_count);
     if (!rt_config()->event_theater || !clock_wanted()) return;
     rt_patch_switch(set, 1), clock_on = 1;
+    movie_track_frames(1);   // the movie frames the clock tells activity by are only timestamped in these runs
     rt_log("event theater: patch set evclock on (the event clock runs)");
 }
 
