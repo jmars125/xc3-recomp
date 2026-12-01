@@ -12,6 +12,7 @@
 //     --seconds S       run the game (implies --boot's start-up) until the world clock (game time since the loaded
 //                       save's first frame) passed S seconds, then exit 0 at that present
 //     --shot PNG        with --seconds: save that frame; env XC3_GPU=null|vulkan selects the back end
+//     --event-theater N play Event Theater scenario N without the title, then exit (event_theater.c)
 //     (no mode)         run the game
 //
 // Also here: the runtime services the generated code calls besides rt_dispatch and rt_svc (rt_brk, rt_udf,
@@ -557,6 +558,7 @@ static int usage(const char *argv0) {
                     "--probe-cfg | --probe-kernel | --probe-ipc | --probe-services | --probe-fs | --probe-gfx-abi | "
                     "--probe-nvn | --probe-nvn-tex | --probe-window | --probe-shader | --probe-vkmem | "
                     "--probe-vkexec | --probe-astc | --probe-movie | --prepare-shaders | --warm-shaders | --boot |--seconds S [--shot PNG]]\n", argv0);
+    fprintf(stderr, "       %s [--exefs DIR] [--romfs DIR] [--profile DIR] --event-theater SCENARIO\n", argv0);
     return 2;
 }
 
@@ -670,6 +672,12 @@ int main(int argc, char **argv) {
             double s = strtod(argv[i], &end);
             if (*end || !(s > 0) || s > 1e6) return usage(argv[0]);
             cfg.seconds = s;
+        } else if (!strcmp(argv[i], "--event-theater")) {
+            if (++i == argc) return usage(argv[0]);
+            char *end;
+            unsigned long v = strtoul(argv[i], &end, 10);
+            if (*end || !v || v > 0xffff) return usage(argv[0]);   // the scenario's ID, a u16 in the game's table
+            cfg.event_theater = (unsigned)v;
         } else if (!strcmp(argv[i], "--shot")) {
             if (++i == argc) return usage(argv[0]);
             cfg.shot = argv[i];
@@ -681,6 +689,7 @@ int main(int argc, char **argv) {
     }
     if (cfg.shot && !cfg.seconds) return usage(argv[0]);
     if (cfg.seconds && mode) return usage(argv[0]);
+    if (cfg.event_theater && mode) return usage(argv[0]);
     log_open(!mode);
     if (!mode) {
         cfg.boot = cfg.seconds > 0;   // --seconds starts the game like --boot, with its checkpoints

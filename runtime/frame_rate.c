@@ -255,6 +255,7 @@ static _Atomic uint64_t game_us;   // game time stepped since the first present 
 static uint64_t presents;
 
 int64_t frame_step_world_us(void) { return atomic_load_explicit(&world_us, memory_order_relaxed); }
+uint64_t frame_step_game_us(void) { return atomic_load_explicit(&game_us, memory_order_relaxed); }
 uint64_t frame_step_ticks(void) { return atomic_load_explicit(&game_us, memory_order_relaxed) * 60 / 1000000; }
 
 static void world_clock(double dt, double step) {

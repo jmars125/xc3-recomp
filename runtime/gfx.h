@@ -116,7 +116,8 @@ typedef struct {
     int  (*fence_wait)(uint64_t value, uint64_t timeout_ns);   // 1 reached; caller has given its core up
     uint64_t (*fence_done)(void);                          // highest value whose side effects are written
     // Queues the present and returns at once; the host present goes out at at_ns (kern_now_ns clock), at once when that
-    // has passed or at_ns is 0.
+    // has passed or at_ns is 0. t NULL ends the frame without a picture: the display keeps what it shows, and the frame
+    // is counted, ordered and fenced as any other (--event-theater's cover, event_theater.c).
     uint64_t (*present)(const tex_t *t, const int crop[4], uint64_t at_ns);   // the timeline value the present signals
                                                            // once its frame is done (asynchronous replay), else 0
     void (*finish)(void);
