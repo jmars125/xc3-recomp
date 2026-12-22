@@ -15,6 +15,7 @@
 // 9365-9488, 9489-9921, 10013-10079 @ b75be8cf (MIT, Copyright (c) 2026 jhaizhou); the uniform-buffer spans, texture and
 // sampler descriptor lookups and the dispatch flow follow LAS Recomp runtime/nvn/vulkan/exec.c:1851-1908, 2300-2516
 // @ da35b83a (MIT, Copyright (c) 2026 Peiikai). The support buffer layout is Ryujinx's SupportBuffer.cs (MIT).
+#include <math.h>
 #include <stdarg.h>
 #include <stddef.h>
 #include <stdio.h>
@@ -2106,6 +2107,9 @@ static struct {
     VkTupImage done;   // scaled scene: our upscaler's result at the frame size, for after the game's copy
     VkTupImage fix;    // scaled scene: the image still to be brought into the frame (tup_fixup)
     VkImage copy_dst;  // scaled scene: the target of the game's copy, never the frame
+    // Per-frame G-buffer camera projection (for exact Halton jitter, vertical FOV, and near plane)
+    int has_cam;
+    float cam_p02, cam_p12, cam_p11, cam_p22, cam_p23;
 } TU;
 
 static int tup_image(const VkExec *ex, int slot, VkTupImage *o) {
@@ -2166,23 +2170,43 @@ static int tup_draw(VkExec *ex, const GfxShader *fs) {
         if (!tup_image(ex, 0, &f->color) || !tup_image(ex, 2, &f->motion) || !tup_image(ex, 3, &f->depth) ||
             !ubo_peek(ex, NVN_STAGE_FS, 4, 0, c4, sizeof c4) || !(f->depth.aspect & VK_IMAGE_ASPECT_DEPTH_BIT))
             return 0;
-        // Phase 0 puts -1/(2 w) in the projection's [0][2] and +1/(2 h) in [1][2]: the picture moves a quarter pixel
-        // right and down. XC3_TUP_JITTER=-1 flips the sign (a check of the convention).
-        const char *js = cfg_get("XC3_TUP_JITTER");
-        float sign = (c4[10] != 0 ? -1.0f : 1.0f) * (js && !strcmp(js, "-1") ? -1.0f : 1.0f);
-        f->jitter[0] = f->jitter[1] = 0.25f * sign;
         // c4[0].xy: the size the scene drew this frame, inside its targets (smaller while the game's dynamic
         // resolution lowers it)
         if (c4[0] >= 64 && c4[1] >= 64 && c4[0] <= (float)f->color.w && c4[1] <= (float)f->color.h)
             f->rw = (uint32_t)c4[0], f->rh = (uint32_t)c4[1];
+        // Prefer the actual G-buffer projection matrix jitter (P[0][2] = 2*jx/rw, P[1][2] = 2*jy/rh), which works
+        // identically for both Halton(2,3) gameplay jitter (tup_jitter) and stock 2-phase +/-0.25 px jitter.
+        // Fall back to c4[2].z phase when no G-buffer projection was seen. XC3_TUP_JITTER=-1 flips the sign.
+        const char *js = cfg_get("XC3_TUP_JITTER");
+        float jsign = (js && !strcmp(js, "-1")) ? -1.0f : 1.0f;
+        uint32_t jrw = f->rw ? f->rw : f->color.w, jrh = f->rh ? f->rh : f->color.h;
         f->near_z = 0.1f;
         f->fov_y = 1.222f;
-        static int said;
-        if (!said && cfg_get("XC3_TUP_DEBUG")) {
-            said = 1;
-            rt_log("vk: temporal upscale: colour %ux%u motion %ux%u depth %ux%u; c4 %g %g %g %g | %g %g %g %g | %g %g %g %g",
-                   f->color.w, f->color.h, f->motion.w, f->motion.h, f->depth.w, f->depth.h, c4[0], c4[1], c4[2], c4[3],
-                   c4[4], c4[5], c4[6], c4[7], c4[8], c4[9], c4[10], c4[11]);
+        int got_j = 0;
+        if (TU.has_cam) {
+            float jx = -0.5f * TU.cam_p02 * (float)jrw * jsign;
+            float jy = +0.5f * TU.cam_p12 * (float)jrh * jsign;
+            if (fabsf(jx) <= 1.0f && fabsf(jy) <= 1.0f && (jx != 0.0f || jy != 0.0f)) {
+                f->jitter[0] = jx, f->jitter[1] = jy;
+                got_j = 1;
+            }
+            float fov = 2.0f * atanf(1.0f / TU.cam_p11);
+            if (fov > 0.1f && fov < 3.0f) f->fov_y = fov;
+            float nz = TU.cam_p23 / (TU.cam_p22 - 1.0f);
+            if (nz > 0.001f && nz < 10.0f) f->near_z = nz;
+        }
+        if (!got_j) {
+            float sign = (c4[10] != 0 ? -1.0f : 1.0f) * jsign;
+            f->jitter[0] = f->jitter[1] = 0.25f * sign;
+        }
+        static unsigned said;
+        if (cfg_get("XC3_TUP_DEBUG") && said++ < 16) {
+            if (said == 1)
+                rt_log("vk: temporal upscale: colour %ux%u motion %ux%u depth %ux%u; c4 %g %g %g %g | %g %g %g %g | %g %g %g %g",
+                       f->color.w, f->color.h, f->motion.w, f->motion.h, f->depth.w, f->depth.h, c4[0], c4[1], c4[2], c4[3],
+                       c4[4], c4[5], c4[6], c4[7], c4[8], c4[9], c4[10], c4[11]);
+            rt_log("vk: temporal upscale: gameplay jitter (%.4f, %.4f) [%s] rw=%ux%u fov=%.3f near=%.4f",
+                   f->jitter[0], f->jitter[1], got_j ? "cam_proj" : "c4_phase", jrw, jrh, f->fov_y, f->near_z);
         }
         TU.captured = 1;
         return 1;
@@ -2307,6 +2331,7 @@ static void tup_fixup_sampled(VkExec *ex, const GfxShader *fs) {
 // submission in queue order and before the present's blit (vk_backend.c present_image flushes the upload batch). Each
 // present also notes its image for tup_presented.
 void vk_exec_tup_present(VkImage img, VkFormat fmt, uint32_t w, uint32_t h) {
+    TU.has_cam = 0;
     if (img && (TP.img[0] != img || TP.w != w || TP.h != h || TP.fmt != fmt)) {
         if (TP.w != w || TP.h != h || TP.fmt != fmt) memset(&TP, 0, sizeof TP);
         int k = 0;
@@ -2376,6 +2401,18 @@ static int prepare_draw(VkExec *ex, int prim, int32_t count, int restart) {
     }
     if (!ex->in_pass) ex->dirty |= VK_EXEC_DIRTY_VIEWPORT | VK_EXEC_DIRTY_SCISSOR;
     vk_exec_pass_begin(ex);
+    if (vk_tup_mode() != VK_TUP_OFF && (!TU.has_cam || (TU.cam_p02 == 0.0f && TU.cam_p12 == 0.0f)) &&
+        ex->pass_ncolor >= 5 && ex->depth.image && ex->pass_w >= 320 && ex->bound[NVN_STAGE_FS]) {
+        float c3[28];
+        if (ubo_peek(ex, NVN_STAGE_VS, 3, 0, c3, sizeof c3) &&
+            fabsf(c3[26] + 1.0f) < 1e-3f && c3[12] > 0.1f && c3[17] > 0.1f &&
+            c3[22] < -0.5f && c3[23] < -0.001f && fabsf(c3[13]) < 1e-3f && fabsf(c3[16]) < 1e-3f &&
+            (!TU.has_cam || c3[14] != 0.0f || c3[18] != 0.0f)) {
+            TU.cam_p02 = c3[14], TU.cam_p12 = c3[18], TU.cam_p11 = c3[17];
+            TU.cam_p22 = c3[22], TU.cam_p23 = c3[23];
+            TU.has_cam = 1;
+        }
+    }
     scene_widen(ex);
     VkRect2D sc = vk_exec_scissor(ex);
     if (!sc.extent.width || !sc.extent.height) return 0;
