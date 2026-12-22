@@ -282,6 +282,9 @@ int gfx_frame_gen_factor(void);                            // shown frames per d
 int64_t frame_step_world_us(void);                         // game time since the loaded save's first frame, -1 before
                                                            // (XC3_FPS_LIMIT, live)
 uint64_t frame_step_ticks(void);                           // game time since the first present in 60 Hz ticks (input scripts)
+uint64_t frame_step_game_us(void);                         // game time stepped since the first present, in us
+int64_t movie_last_frame_ns(void);                         // host time of the last movie frame handed over (ov_movie.c)
+void movie_track_frames(int on);                           // ... only recorded after this (event_theater.c: the event clock's run)
 // In-launch A/B measurement: XC3_AB=<seconds> splits the world clock (frame_step_world_us) into blocks of that much
 // game time in the order A B B A (repeated); rt_ab() is 1 in the B blocks, 0 in A blocks, before the world clock and
 // without XC3_AB. rt_knob(name, def) reads the switch
@@ -294,13 +297,31 @@ int rt_knob(const char *name, const char *def);
 void frame_step_present(uint64_t display_ns, int interval); // nvnQueuePresentTexture: the frame's display time and
                                                            // present interval (60 Hz ticks)
 // ---- boot (boot.c, main.c)
-typedef struct { const char *exefs, *romfs, *profile; int boot; double seconds; const char *shot, *gpu; } RtConfig;
+typedef struct { const char *exefs, *romfs, *profile; int boot; double seconds; const char *shot, *gpu;
+                 unsigned event_theater; } RtConfig;
                                                            // romfs: directory with romfs.bin and index.json;
                                                            // frames: --frames N (0 = no limit); shot: --shot
-                                                           // PATH; gpu: XC3_GPU
+                                                           // PATH; gpu: XC3_GPU; event_theater: --event-theater's
+                                                           // scenario ID, 0 for none (event_theater.c)
 const RtConfig *rt_config(void);
 void rt_boot_event(const char *what, Cpu *c, const char *detail);   // checkpoint log; "nvn" ends --boot
 void rt_boot(void);                                        // boot.c
+void rt_finish_run(int code);                              // boot.c: end the run at the next present, as a --seconds run
+                                                           // ends, with this exit code
+// ---- --event-theater (event_theater.c)
+void event_theater_init(void);                             // boot.c, before hostfn_seal
+void event_theater_present(void);                          // nvnQueuePresentTexture, after frame_step_present: start the
+                                                           // scenario, end the run after it
+int event_theater_cover(void);                             // 1 while the host presents are skipped (nvn_api_obj.c)
+int64_t event_theater_clock_us(void);                      // ... game time the scenario has been on screen, loads left out; -1 before
+void event_theater_shot_taken(void);                       // ... boot.c: a shot was taken in this present (left out of the frame times)
+void event_log_init(void);                                 // event_log.c: patch set evlog (XC3_EVENT_LOG), before hostfn_seal
+void event_log_event_name(uint64_t ev, char *out, size_t cap);   // ... the name of an event object, "" when unknown
+void event_log_note(const char *fmt, ...) __attribute__((format(printf, 1, 2)));   // ... a line in the cutscene log, when it is on
+int64_t event_theater_vtime_us(void);                      // ... the running event time (XC3_SHOTS=v): earlier parts' lengths plus the current part's event time; -1 before
+int event_theater_part_info(char *name, unsigned cap, int64_t *in_part_us);   // ... the current part's index (-1 before), event name and event time
+void event_theater_part_begin(const char *name);           // ... event_log.c tracks_pass: a new event of the chain begins updating
+void event_theater_part_time(uint64_t player, float t);    // ... event_log.c sync_step: an event's own time after an update (the player that stepped it)
 // Modes of xc3.exe. main.c has run mem_init and parsed the paths; each mode calls ldr_load itself if it needs the
 // modules, registers its host functions, then seals (hostfn_seal, or implicitly at the first rt_call). Return the
 // process exit code.
