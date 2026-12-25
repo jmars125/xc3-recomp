@@ -60,7 +60,9 @@
       "id": "keys",
       "label": "Nintendo Switch prod.keys",
       "role": "key",
-      "shared": "switch.prod-keys"
+      "formats": [
+        { "type": "file", "extensions": ["keys"] }
+      ]
     }
   ],
   "prepare": {
@@ -81,7 +83,8 @@
     "label": "Building the game from your files"
   },
   "start": {
-    "program": ["game/xc3.exe", "game/xc3"]
+    "program": ["game/xc3.exe", "game/xc3"],
+    "opens": "game"
   },
   "config": [
     {
@@ -207,5 +210,20 @@
   "actions": [
     { "id": "saves", "label": "Saves", "help": "Your saves and the game's profile.", "open": "saves" },
     { "id": "logs", "label": "Logs", "help": "xc3.log of the last runs, for a bug report.", "open": "logs" }
-  ]
+  ],
+  "system": {
+    "windows": { "version": "10", "graphics": { "vulkan": "1.3" } },
+    "linux": {
+      "glibc": "2.34",
+      "graphics": { "vulkan": "1.3" },
+      "minimum": { "os": "Linux 6.7 or later" }
+    },
+    "minimum": {
+      "cpu": "An x86-64 CPU with AVX2",
+      "cpu_features": ["avx2"],
+      "gpu": "A GPU with Vulkan 1.3 and VK_EXT_external_memory_host",
+      "storage": "About 36 GiB free during setup (20 GiB after)"
+    },
+    "notes": "DLSS needs an NVIDIA RTX card; DLSS Frame Generation an RTX 40 or 50 card with hardware-accelerated GPU scheduling on."
+  }
 }
