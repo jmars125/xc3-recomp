@@ -18,6 +18,7 @@ import math
 import os
 import platform
 import re
+import signal
 import statistics
 import subprocess
 import sys
@@ -210,6 +211,29 @@ def parse_log(text):
     return run
 
 
+def kill_tree(p):
+    """End a process of play() that has not been waited for, with its children: the game may have started itself again as one."""
+    if os.name == 'nt':
+        subprocess.run(['taskkill', '/F', '/T', '/PID', str(p.pid)], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+        p.kill()   # if taskkill could not
+    else:
+        os.killpg(p.pid, signal.SIGKILL)   # the session play() gave it
+    p.wait()
+
+
+def play(cmd, timeout, **options):
+    """The exit code, or 'timeout'. A timeout or Ctrl-C ends the whole process tree."""
+    p = subprocess.Popen(cmd, start_new_session=os.name != 'nt', **options)
+    try:
+        return p.wait(timeout)
+    except subprocess.TimeoutExpired:
+        kill_tree(p)
+        return 'timeout'
+    except BaseException:
+        kill_tree(p)
+        raise
+
+
 def fly(exe, route, marks, keys, flight, log):
     """Play one flight in an empty profile; the game's output goes to log. Returns the exit code."""
     first = marks[route[0]]
@@ -220,11 +244,9 @@ def fly(exe, route, marks, keys, flight, log):
                'XC3_CAM_FILE': str(flight), 'XC3_FT_WINDOW': f'{keys[0][0]}-{keys[-1][0]}'}
         seconds = math.ceil(keys[-1][0] / 1000) + 4
         with open(log, 'wb') as f:
-            try:
-                return subprocess.run([str(exe), '--profile', str(Path(tmp) / 'profile'), '--seconds', str(seconds)], env=env,
-                                      cwd=exe.parent, stdout=f, stderr=subprocess.STDOUT, timeout=seconds + 240).returncode
-            except subprocess.TimeoutExpired:
-                return 'timeout'
+            # the title and the load may take 2 minutes each (field_at.c), then the hold's cap
+            return play([str(exe), '--profile', str(Path(tmp) / 'profile'), '--seconds', str(seconds)], seconds + 330, env=env,
+                        cwd=str(exe.parent), stdout=f, stderr=subprocess.STDOUT)
 
 
 # ---- results
@@ -399,6 +421,16 @@ def selftest():
     b['routes']['keves'] = [{**run, 'settle_capped': True, 'hold_lost': 1, 'flight': 'x'}]
     text = comparison(a, b, ('one', 'two'))
     assert all(w in text for w in ('two: keves: close', 'still loading', 'left behind')) and 'one: ' not in text
+    assert play([sys.executable, '-c', 'raise SystemExit(3)'], 30) == 3
+    # a timeout ends a grandchild too: the pipe both hold reaches its end only once both are gone
+    child = 'import subprocess, sys; subprocess.run([sys.executable, "-c", "print(1, flush=True); import time; time.sleep(60)"])'
+    r, w = os.pipe()
+    start = time.monotonic()
+    code = play([sys.executable, '-c', child], 3, stdout=w)
+    os.close(w)
+    with open(r, 'rb') as f:
+        seen = f.read()
+    assert code == 'timeout' and seen.strip() == b'1' and time.monotonic() - start < 30, (code, seen)
     print('flight_bench selftest: ok')
     return 0
 
