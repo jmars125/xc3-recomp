@@ -4,9 +4,10 @@
 // The flight clock (settle_clock_us), which the camera tool, the frame-time window (XC3_FT_WINDOW) and --seconds read, is
 // the world clock (frame_step_world_us) until it reaches the flight's first keyframe. There it is held, with the camera at
 // that keyframe, until the area is quiet: for <quiet ms> of world time no game data read, no texture created or uploaded,
-// no pipeline built, waited for or skipped, no shader skipped and no one-shot wait. The quiet counts from when the field is
-// up and a pose is placed. <cap ms> after the clock was held it goes on anyway, with a line in the log. From then on it
-// runs behind the world clock by the time it was held.
+// no pipeline built, waited for or skipped, no shader skipped and no one-shot wait. Both times count from when the field is
+// up and a pose is placed, so a slow title or load never starts the flight: the clock stays held however late the field is
+// (field_at.c ends a run whose field does not come up). <cap ms> after that the clock goes on even if the area still loads,
+// with a line in the log. From then on it runs behind the world clock by the time it was held.
 //
 // Two kinds of read do not count, as they go on while nothing loads: sound/, whose music streams, and a spot read before,
 // since the game reads a few megabytes of its archive again and again while the camera stands still.
@@ -74,6 +75,13 @@ int settle_held(void) {
     return __atomic_load_n(&clock_state, __ATOMIC_ACQUIRE) == HOLD && frame_step_world_us() >= start_us;
 }
 
+// Why the clock goes on at world time w, or NULL to hold it. watch: when the field was up with a pose placed, -1 before;
+// last: the last load since.
+static const char *verdict(int64_t w, int64_t watch, int64_t last, int64_t quiet, int64_t cap) {
+    if (watch < 0) return NULL;
+    return w - last >= quiet ? "quiet" : w - watch >= cap ? "cap reached, still loading," : NULL;
+}
+
 static void release(int64_t w_ms, const char *why, const char *last, int64_t last_ms) {
     const int64_t behind = w_ms > start_us / 1000 ? w_ms - start_us / 1000 : 0;
     __atomic_store_n(&offset_us, behind * 1000, __ATOMIC_RELAXED);
@@ -90,13 +98,12 @@ void settle_frame(const int64_t cnt[]) {
         {PERF_CNT_PIPE_BUILT, "pipelines built"}, {PERF_CNT_PIPE_WAIT, "pipelines waited for"},
         {PERF_CNT_PIPE_SKIP, "draws skipped for a pipeline"}, {PERF_CNT_SHADER_SKIP, "draws skipped for a shader"},
         {PERF_CNT_ONESHOT_WAIT, "one-shot waits"}};
-    static int64_t prev[PERF_CNT_N], last_ms;
+    static int64_t prev[PERF_CNT_N], last_ms, watch_ms = -1;
     static char last[160] = "nothing";
-    static int watching;
     const int64_t us = frame_step_world_us();
     if (us < 0) return;
     const int64_t w = us / 1000, bytes = plat_xchg64(&new_bytes, 0);
-    if (watching) {
+    if (watch_ms >= 0) {
         char what[160] = "";
         size_t n = 0;
         if (bytes) n = (size_t)snprintf(what, sizeof what, "%lld bytes read", (long long)bytes);
@@ -107,12 +114,11 @@ void settle_frame(const int64_t cnt[]) {
         }
         if (n) last_ms = w, memcpy(last, what, sizeof last);
     } else if (camtool_placed() && field_at_up()) {
-        watching = 1, last_ms = w;
+        watch_ms = last_ms = w;
     }
     memcpy(prev, cnt, sizeof prev);
-    if (watching && w - last_ms >= quiet_ms) release(w, "quiet", last, last_ms);
-    else if (w >= start_us / 1000 + cap_ms)
-        release(w, watching ? "cap reached, still loading," : "cap reached before the field was up", last, last_ms);
+    const char *why = verdict(w, watch_ms, last_ms, quiet_ms, cap_ms);
+    if (why) release(w, why, last, last_ms);
 }
 
 // boot.c, after camtool_init.
@@ -130,7 +136,7 @@ void settle_init(void) {
     __atomic_store_n(&clock_state, HOLD, __ATOMIC_RELEASE);
 }
 
-// --selftest: XC3_SETTLE's syntax and the flight clock. Returns the failures.
+// --selftest: XC3_SETTLE's syntax, the flight clock and when it goes on. Returns the failures.
 int settle_selftest(void) {
     static const struct { const char *s; int64_t q, c; } p[] = {   // q 0: refused
         {"2000,30000", 2000, 30000}, {"2000,2000", 2000, 2000}, {"2000", 0, 0}, {"0,30000", 0, 0}, {"3000,2000", 0, 0},
@@ -152,5 +158,18 @@ int settle_selftest(void) {
             printf("  FAIL: flight clock case %u\n", i);
             bad++;
         }
+    // quiet 2 s, cap 30 s; what: the first letter of the reason, 0 held
+    static const struct { int64_t w, watch, last; char what; } v[] = {
+        {100000, -1, 0, 0},           // the field is not up long after the cap would have passed
+        {100000, 100000, 100000, 0},  // it comes up late: both times start there
+        {101999, 100000, 100000, 0}, {102000, 100000, 100000, 'q'},
+        {129999, 100000, 129000, 0}, {130000, 100000, 129000, 'c'}};
+    for (unsigned i = 0; i < sizeof v / sizeof *v; i++) {
+        const char *why = verdict(v[i].w, v[i].watch, v[i].last, 2000, 30000);
+        if ((why ? *why : 0) != v[i].what) {
+            printf("  FAIL: settle case %u\n", i);
+            bad++;
+        }
+    }
     return bad;
 }

@@ -51,5 +51,5 @@ All are off by default and work without the script. An invalid `--field-at`, par
 | `XC3_CAM_FILE=<file>` | Flies the camera: a line `@<ms> x y z yaw pitch` holds a pose from that time on, `@<ms>~ ...` is a keyframe of a smooth curve. Metres and degrees, y up, yaw 0 along +z. |
 | `XC3_PLAYER_HOLD=camera[,<back>[,<down>]]` | Takes the party along with the flight, that many metres behind and below the camera. Monsters and NPCs appear around the party. |
 | `XC3_WORLD_LOG=1` | Logs once a second how many characters updated. |
-| `XC3_SETTLE=<quiet ms>,<cap ms>` | Holds the flight at its first keyframe until nothing has loaded for the quiet time, or until the cap. |
+| `XC3_SETTLE=<quiet ms>,<cap ms>` | Holds the flight at its first keyframe until the field is up and nothing has loaded for the quiet time, at most for the cap. Both count from when the field is up. |
 | `XC3_FT_WINDOW=<lo>-<hi>` | Logs the frame times between two times of the flight in ms. |
