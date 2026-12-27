@@ -12,6 +12,8 @@
 //     --seconds S       run the game (implies --boot's start-up) until the world clock (game time since the loaded
 //                       save's first frame) passed S seconds, then exit 0 at that present
 //     --shot PNG        with --seconds: save that frame; env XC3_GPU=null|vulkan selects the back end
+//     --field-at ID     load the field at jump ID of the XC3_TOUR list from the title, with no save (field_at.c; also
+//                       XC3_FIELD_AT)
 //     (no mode)         run the game
 //
 // Also here: the runtime services the generated code calls besides rt_dispatch and rt_svc (rt_brk, rt_udf,
@@ -544,6 +546,9 @@ static int selftest(void) {
     mem_kernel_free(k1, 0x200);
     CHECK(mem_kernel_alloc(0x200, 16) == k1, "a freed kernel-region block is not reused");
     check_memory();
+    int bad = field_at_selftest() + field_state_selftest() + camtool_selftest() + settle_selftest() + perf_selftest();
+    failures += bad;
+    printf("benchmark options: list, party, flight, settle, window: %s\n", bad ? "FAIL" : "ok");
 
     float used, total, proc;
     plat_mem_info(&used, &total, &proc);
@@ -556,7 +561,7 @@ static int usage(const char *argv0) {
     fprintf(stderr, "usage: %s [--exefs DIR] [--romfs DIR] [--profile DIR] [--selftest | --probe-loader | "
                     "--probe-cfg | --probe-kernel | --probe-ipc | --probe-services | --probe-fs | --probe-gfx-abi | "
                     "--probe-nvn | --probe-nvn-tex | --probe-window | --probe-shader | --probe-vkmem | "
-                    "--probe-vkexec | --probe-astc | --probe-movie | --prepare-shaders | --warm-shaders | --boot |--seconds S [--shot PNG]]\n", argv0);
+                    "--probe-vkexec | --probe-astc | --probe-movie | --prepare-shaders | --warm-shaders | --boot | [--field-at ID] [--seconds S [--shot PNG]]]\n", argv0);
     return 2;
 }
 
@@ -657,7 +662,7 @@ int main(int argc, char **argv) {
         rt_logf("XC3_GPU must be null or vulkan, not '%s'\n", cfg.gpu);
         return 2;
     }
-    const char *mode = NULL;
+    const char *mode = NULL, *field = cfg_get("XC3_FIELD_AT");
     for (int i = 1; i < argc; i++) {
         const char **path = !strcmp(argv[i], "--exefs") ? &cfg.exefs : !strcmp(argv[i], "--romfs") ? &cfg.romfs
                           : !strcmp(argv[i], "--profile") ? &cfg.profile : NULL;
@@ -673,6 +678,9 @@ int main(int argc, char **argv) {
         } else if (!strcmp(argv[i], "--shot")) {
             if (++i == argc) return usage(argv[0]);
             cfg.shot = argv[i];
+        } else if (!strcmp(argv[i], "--field-at")) {
+            if (++i == argc) return usage(argv[0]);
+            field = argv[i];
         } else if (!mode && !strncmp(argv[i], "--", 2)) {
             mode = argv[i];
         } else {
@@ -681,8 +689,15 @@ int main(int argc, char **argv) {
     }
     if (cfg.shot && !cfg.seconds) return usage(argv[0]);
     if (cfg.seconds && mode) return usage(argv[0]);
+    if (field && *field && !mode) {
+        char *end;
+        unsigned long id = strtoul(field, &end, 10);
+        if (*field < '0' || *field > '9' || *end || id > UINT32_MAX) return usage(argv[0]);
+        cfg.field_at = (uint32_t)id;
+    }
     log_open(!mode);
     if (!mode) {
+        if (!field_at_resolve() || !field_state_resolve() || !camtool_resolve()) return 2;
         cfg.boot = cfg.seconds > 0;   // --seconds starts the game like --boot, with its checkpoints
         rt_boot();
         return 0;

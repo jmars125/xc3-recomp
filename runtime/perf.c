@@ -23,8 +23,9 @@ __attribute__((weak)) void prof_sampler_write(void) {}
 __attribute__((weak)) void prof_sampler_frame(uint64_t frame, uint64_t now, uint64_t d) { (void)frame, (void)now, (void)d; }
 
 // XC3_TRACE=perf, XC3_FLIGHT=1 or the full performance overlay: event counts are taken. Wait times are always taken
-// (frame-time summary). perf_base: the part fixed at start.
-static int perf_on, perf_base;
+// (frame-time summary). perf_base: the part fixed at start. count_on: the event counts alone, for XC3_SETTLE and
+// XC3_FT_WINDOW; fixed at start.
+static int perf_on, perf_base, count_on;
 static int overlay;   // performance overlay mode (perf_set_overlay): 0 off, 1 fps, 2 full
 
 void perf_set_overlay(int mode) {
@@ -47,6 +48,8 @@ void prof_start(void) {
     atexit(perf_summary_flush);   // boot.c's _exit path goes through prof_write instead
     perf_base = (rt_trace & RT_TRACE_PERF) || flight_on;
     perf_on = perf_base || overlay == 2;
+    const char *settle = cfg_get("XC3_SETTLE"), *window = cfg_get("XC3_FT_WINDOW");
+    count_on = (settle && *settle) || (window && *window);
     if (prof_sampler_start()) atexit(prof_write);   // a --seconds run ends in _exit: boot.c calls prof_write itself first
 }
 
@@ -101,7 +104,7 @@ void perf_replay(uint64_t t0) {
 static volatile int64_t counts[PERF_CNT_N];   // running totals: the perf log and the flight recorder take differences
 
 void perf_count(int kind) {
-    if (__atomic_load_n(&perf_on, __ATOMIC_RELAXED)) plat_inc64(&counts[kind]);
+    if (count_on || __atomic_load_n(&perf_on, __ATOMIC_RELAXED)) plat_inc64(&counts[kind]);
 }
 
 // ---- Frame-time summary, always on: every 60 s of play and at exit one line of frame count, mean fps, 1% low and the
@@ -118,6 +121,82 @@ static struct {
     int nworst;
 } ft;
 static uint64_t summary_t0;   // start of the current period (0: not started)
+
+// XC3_FT_WINDOW=<lo>-<hi> (off by default): the frame times between two times of the flight clock in ms (settle.c
+// settle_clock_us), so of the same stretch of game time at any frame rate. One line when the clock leaves the window, or at
+// exit, marked incomplete.
+enum { FW_OFF, FW_WAIT, FW_IN };
+static struct {
+    int state;
+    int64_t lo, hi;
+    uint64_t frames, sum, max, over100;
+    int64_t max_ms;                       // the clock at the slowest frame
+    int64_t built, waited;                // pipelines, up to the end of the window's last frame
+    int64_t built0, waited0;              // the same at the end of the frame before its first one
+    uint32_t hist[FT_BINS];
+} fw;
+
+static int ft_window_parse(const char *s, int64_t *lo, int64_t *hi) {
+    char *end;
+    if (*s < '0' || *s > '9') return 0;
+    *lo = strtoll(s, &end, 10);
+    if (*end != '-' || end[1] < '0' || end[1] > '9') return 0;
+    *hi = strtoll(end + 1, &end, 10);
+    return !*end && *hi > *lo;
+}
+
+int perf_selftest(void) {
+    static const struct { const char *s; int ok; } t[] = {
+        {"4000-32921", 1}, {"0-1", 1}, {"", 0}, {"5", 0}, {"5-5", 0}, {"9-3", 0}, {"1-2,", 0}, {"a-b", 0}, {"-1-5", 0}};
+    int bad = 0;
+    for (unsigned i = 0; i < sizeof t / sizeof *t; i++) {
+        int64_t lo = 0, hi = 0;
+        if (ft_window_parse(t[i].s, &lo, &hi) != t[i].ok || (!i && (lo != 4000 || hi != 32921))) {
+            printf("  FAIL: XC3_FT_WINDOW '%s'\n", t[i].s);
+            bad++;
+        }
+    }
+    return bad;
+}
+
+// The upper edge in ms of the bin that holds the frame at fraction p of the window's frames, fastest first.
+static double ft_window_pct(double p) {
+    uint64_t want = (uint64_t)(p * fw.frames + 0.5), sum = 0;
+    int b = 0;
+    while (b < FT_BINS - 1 && (sum += fw.hist[b]) < (want ? want : 1)) b++;
+    return (b + 1) * 0.25;
+}
+
+static void ft_window_end(const char *tag) {
+    rt_log("frametime: window %lld-%lld ms: %llu frames in %.1f s, mean %.1f fps, p50/p95/p99 %.2f/%.2f/%.2f ms, max %.2f ms at "
+           "%lld ms, over 100 ms %llu; pipelines built %lld waited %lld%s", (long long)fw.lo, (long long)fw.hi,
+           (unsigned long long)fw.frames, fw.sum / 1e9, fw.frames * 1e9 / fw.sum, ft_window_pct(0.5), ft_window_pct(0.95),
+           ft_window_pct(0.99), fw.max / 1e6, (long long)fw.max_ms, (unsigned long long)fw.over100,
+           (long long)(fw.built - fw.built0), (long long)(fw.waited - fw.waited0), tag);
+    fw.state = FW_OFF;
+}
+
+// One frame of d ns.
+static void ft_window_frame(uint64_t d) {
+    const int64_t w = settle_clock_us() / 1000;
+    const int64_t built = __atomic_load_n(&counts[PERF_CNT_PIPE_BUILT], __ATOMIC_RELAXED);
+    const int64_t waited = __atomic_load_n(&counts[PERF_CNT_PIPE_WAIT], __ATOMIC_RELAXED);
+    if (fw.state == FW_IN && w >= fw.hi) {
+        ft_window_end("");
+        return;
+    }
+    if (fw.state == FW_WAIT && w >= fw.lo && w < fw.hi && !settle_held()) fw.state = FW_IN;
+    if (fw.state == FW_IN) {
+        fw.frames++;
+        fw.sum += d;
+        if (d > fw.max) fw.max = d, fw.max_ms = w;
+        if (d > 100000000ull) fw.over100++;
+        fw.hist[d / 250000ull < FT_BINS ? d / 250000ull : FT_BINS - 1]++;
+        fw.built = built, fw.waited = waited;
+    } else {
+        fw.built0 = built, fw.waited0 = waited;
+    }
+}
 
 static void ft_report(uint64_t now, const char *tag) {
     if (ft.frames && ft.sum) {
@@ -149,6 +228,7 @@ void perf_summary_flush(void) {   // at exit (prof_write)
         gfx_exit_log();
     }
     summary_t0 = 0;
+    if (fw.state == FW_IN) ft_window_end(" (incomplete)");
 }
 
 // Returns the replay time since the previous present.
@@ -157,8 +237,14 @@ static uint64_t ft_frame(uint64_t frame, uint64_t now, uint64_t d) {
     if (!summary_t0) {   // the first present starts the period; there is no interval yet
         summary_t0 = now;
         ft.t0 = now;
+        const char *e = cfg_get("XC3_FT_WINDOW");
+        if (e && *e) {
+            if (ft_window_parse(e, &fw.lo, &fw.hi)) fw.state = FW_WAIT;
+            else rt_log("frametime: XC3_FT_WINDOW=%s is not <lo>-<hi> in milliseconds; off", e);
+        }
         return (uint64_t)rep;
     }
+    if (fw.state) ft_window_frame(d);
     ft.frames++;
     ft.sum += d;
     uint64_t b = d / 250000ull;
@@ -265,6 +351,11 @@ void perf_present(uint64_t frame) {
         perfmon_frame(now, d, frame_ns, rep, __atomic_load_n(&counts[PERF_CNT_TEX_UP], __ATOMIC_RELAXED));
     kern_core_diag_frame(frame, d);
     if (flight_on) flight_frame(frame, now, d, frame_ns, counts);
+    if (__atomic_load_n(&settle_watch, __ATOMIC_RELAXED)) {
+        int64_t cnt[PERF_CNT_N];
+        for (int i = 0; i < PERF_CNT_N; i++) cnt[i] = __atomic_load_n(&counts[i], __ATOMIC_RELAXED);
+        settle_frame(cnt);
+    }
     if (!(rt_trace & RT_TRACE_PERF)) {
         memset(frame_ns, 0, sizeof frame_ns);
         last = now;

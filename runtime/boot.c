@@ -8,7 +8,8 @@
 //                          reads 2
 //   nvnBootstrapLoader     called from main+0xe7eb2c (1.4.3: +0xbe0360) in the graphics bring-up; logs the run
 //                          statistics, exits 0
-// With --seconds S the run continues past that call; rt_frame_presented ends it once the world clock passed S.
+// With --seconds S the run continues past that call; rt_frame_presented ends it once the world clock (with XC3_SETTLE
+// the flight clock, settle.c) passed S.
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -333,7 +334,7 @@ void rt_frame_presented(const tex_t *t, uint64_t n) {
     const RtConfig *cfg = rt_config();
     hang_note_present();
     series_shot(t, n);
-    int64_t w = cfg->seconds ? frame_step_world_us() : -1;
+    int64_t w = cfg->seconds ? settle_clock_us() : -1;
     if (w < 0 || (double)w < cfg->seconds * 1e6) return;
     if (cfg->shot) save_shot(t, cfg->shot);
     GfxStats g = gfx_stats();
@@ -386,6 +387,9 @@ void rt_boot(void) {
     rt_patches_init();
     frame_step_init();
     tour_init();
+    field_at_init();
+    camtool_init();
+    settle_init();
     ether_orbs_init();
     mod_archive_boot();
     res_init();
