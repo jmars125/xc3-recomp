@@ -53,3 +53,5 @@ All are off by default and work without the script. An invalid `--field-at`, par
 | `XC3_WORLD_LOG=1` | Logs once a second how many characters updated. |
 | `XC3_SETTLE=<quiet ms>,<cap ms>` | Holds the flight at its first keyframe until the field is up and nothing has loaded for the quiet time, at most for the cap. Both count from when the field is up. |
 | `XC3_FT_WINDOW=<lo>-<hi>` | Logs the frame times between two times of the flight in ms. |
+
+The patch sets `camtool` and `playerlog` (`recomp/patches-upd.txt`) go on with the options that need them. Their own switches, `XC3_CAMTOOL` and `XC3_PLAYERLOG`, which every set has, do nothing.

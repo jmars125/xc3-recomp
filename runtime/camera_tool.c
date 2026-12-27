@@ -320,17 +320,18 @@ static void view_hook(Cpu *c) {
     memcpy(c->x, save, sizeof save);
 }
 
-static void set_on(const char *name, uint64_t slot, GuestFn fn) {
+// The options alone decide: a set its own switch turned on (XC3_CAMTOOL, XC3_PLAYERLOG) would call a hook nobody registered.
+static void set_switch(const char *name, int on, uint64_t slot, GuestFn fn) {
     const int set = rt_patch_set(name);
-    if (set < 0) rt_fatal("cam: this build has no %s patch set", name);
-    rt_register_host((uint64_t)(uintptr_t)rt_patch_page() + slot, fn);
-    rt_patch_switch(set, 1);
+    if (on && set < 0) rt_fatal("cam: this build has no %s patch set", name);
+    if (on) rt_register_host((uint64_t)(uintptr_t)rt_patch_page() + slot, fn);
+    rt_patch_switch(set, on);
 }
 
 // boot.c, before hostfn_seal.
 void camtool_init(void) {
-    if (hold.on || world_log_on) set_on("playerlog", CHAR_HOOK, char_hook);
-    if (npose || world_log_on) set_on("camtool", VIEW_HOOK, view_hook);
+    set_switch("playerlog", hold.on || world_log_on, CHAR_HOOK, char_hook);
+    set_switch("camtool", npose || world_log_on, VIEW_HOOK, view_hook);
     if (npose) rt_log("cam: %d poses from XC3_CAM_FILE", npose);
 }
 
