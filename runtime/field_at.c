@@ -1,3 +1,7 @@
+// The jump request and the state word's test for a field in play are adapted from Lucky7 (lucky7-xc3) runtime/hle/xc2.c
+// xc3_tour and xc3_world_shown @ 8b596bc (MIT, Copyright (c) 2026 Peiikai, Copyright (c) 2026 XCDE Recomp contributors), by
+// way of tour.c.
+//
 // --field-at <jump id> (or XC3_FIELD_AT): load a field from the title with no save, no New Game and no input, for the
 // camera-flight benchmark (docs/benchmark.md). XC3_TOUR names the destination list the jump id is looked up in, the one
 // the map-jump tour reads (tour.c); a run without the list or with an id it lacks is refused before the game starts.
