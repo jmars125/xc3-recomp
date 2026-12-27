@@ -234,8 +234,9 @@ def table(routes):
     for name in ROUTES:
         runs = routes.get(name)
         if runs:
+            chars = '%.0f/%.0f' % (med(runs, 'chars'), med(runs, 'chars_max'))
             rows.append(f'{name:<10}{len(runs):>5}{med(runs, "seconds"):>9.1f}' + ''.join(f'{med(runs, k):>10.{p}f}' for _, k, p in SHOW)
-                        + f'{f"{med(runs, "chars"):.0f}/{med(runs, "chars_max"):.0f}":>12}')
+                        + f'{chars:>12}')
     if all(routes.get(n) for n in ROUTES):
         seconds = sum(med(routes[n], 'seconds') for n in ROUTES)
         rows.append(f'{"all":<10}{"":>5}{seconds:>9.1f}{sum(med(routes[n], "frames") for n in ROUTES) / seconds:>10.1f}')
@@ -299,7 +300,7 @@ def bench(args, names):
         text = flight_text(keys)
         if path.is_file() and path.read_text() != text:
             sys.exit(f'{path} is another flight (the catalog or this script changed); use another --name')
-        path.write_text(text, newline='\n')
+        path.write_bytes(text.encode())   # the same bytes on every system
         if args.dry_run:
             print(f'{path}: {len(keys)} keyframes, {(keys[-1][0] - keys[0][0]) / 1000:.1f} s')
     if args.dry_run:
