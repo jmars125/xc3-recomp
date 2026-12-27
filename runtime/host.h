@@ -276,6 +276,7 @@ void tour_init(void);                                      // tour.c: XC3_TOUR, 
 void tour_hook_on(void);                                   // the world tick calls tour_tick, once a frame
 // ---- the camera-flight benchmark's options (docs/benchmark.md), all off by default. *_resolve: main.c, before the game
 // starts, 0 refuses the run; *_init: rt_boot, before hostfn_seal; *_selftest: the parsers, the number of failures.
+int field_at_parse(const char *s, int arg, uint32_t *id);   // --field-at (arg) or XC3_FIELD_AT; 0: refused
 int field_at_resolve(void), field_state_resolve(void), camtool_resolve(void);
 void field_at_init(void), camtool_init(void), settle_init(void);
 int field_at_selftest(void), field_state_selftest(void), camtool_selftest(void), settle_selftest(void);

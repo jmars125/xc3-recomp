@@ -69,6 +69,16 @@ static uint64_t cur_fn;  // the title's handler the hook runs
 
 int field_at_up(void) { return LD(stage) == S_UP; }
 
+// A jump id from the command line (arg) or XC3_FIELD_AT: 1 with it in *id. 0 is off for the setting and refused as an argument.
+int field_at_parse(const char *s, int arg, uint32_t *id) {
+    char *end;
+    if (!arg && !*s) return 1;
+    const unsigned long long v = strtoull(s, &end, 10);
+    if (*s < '0' || *s > '9' || *end || v > UINT32_MAX || (arg && !v)) return 0;
+    *id = (uint32_t)v;
+    return 1;
+}
+
 // A line "<jump id> <map> <formation hash>" of the destination list; anything after it is ignored.
 static int list_line(const char *s, uint32_t *id, uint32_t *map, uint32_t *hash) {
     return sscanf(s, "%u %u %x", id, map, hash) == 3;
@@ -254,7 +264,7 @@ void field_at_world_tick(Cpu *c, uint64_t self) {
            (long long)(frame_step_world_us() / 1000));
 }
 
-// --selftest: the list's lines. Returns the failures.
+// --selftest: the list's lines and the jump id. Returns the failures.
 int field_at_selftest(void) {
     static const struct { const char *s; int ok; } t[] = {
         {"717 21 5084ccad\n", 1}, {"717 21 5084ccad Some Place\n", 1}, {"# 717 21 5084ccad", 0}, {"717 21", 0}, {"\n", 0}};
@@ -264,6 +274,16 @@ int field_at_selftest(void) {
         const int ok = list_line(t[i].s, &id, &map, &hash);
         if (ok != t[i].ok || (ok && (id != 717 || map != 21 || hash != 0x5084ccad))) {
             printf("  FAIL: destination list line %u\n", i);
+            bad++;
+        }
+    }
+    static const struct { const char *s; int arg, ok; uint32_t id; } a[] = {
+        {"717", 1, 1, 717}, {"717", 0, 1, 717}, {"0", 1, 0, 0}, {"0", 0, 1, 0}, {"", 1, 0, 0}, {"", 0, 1, 0}, {"-1", 1, 0, 0},
+        {"717x", 0, 0, 0}, {"4294967295", 1, 1, UINT32_MAX}, {"4294967296", 1, 0, 0}};
+    for (unsigned i = 0; i < sizeof a / sizeof *a; i++) {
+        uint32_t id = 0;
+        if (field_at_parse(a[i].s, a[i].arg, &id) != a[i].ok || id != a[i].id) {
+            printf("  FAIL: jump id '%s'\n", a[i].s);
             bad++;
         }
     }

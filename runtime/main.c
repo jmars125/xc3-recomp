@@ -662,7 +662,7 @@ int main(int argc, char **argv) {
         rt_logf("XC3_GPU must be null or vulkan, not '%s'\n", cfg.gpu);
         return 2;
     }
-    const char *mode = NULL, *field = cfg_get("XC3_FIELD_AT");
+    const char *mode = NULL, *field = NULL;
     for (int i = 1; i < argc; i++) {
         const char **path = !strcmp(argv[i], "--exefs") ? &cfg.exefs : !strcmp(argv[i], "--romfs") ? &cfg.romfs
                           : !strcmp(argv[i], "--profile") ? &cfg.profile : NULL;
@@ -689,12 +689,10 @@ int main(int argc, char **argv) {
     }
     if (cfg.shot && !cfg.seconds) return usage(argv[0]);
     if (cfg.seconds && mode) return usage(argv[0]);
-    if (field && *field && !mode) {
-        char *end;
-        unsigned long id = strtoul(field, &end, 10);
-        if (*field < '0' || *field > '9' || *end || id > UINT32_MAX) return usage(argv[0]);
-        cfg.field_at = (uint32_t)id;
-    }
+    if (field && mode) return usage(argv[0]);
+    const char *field_env = cfg_get("XC3_FIELD_AT");
+    if (!mode && (field || field_env) && !field_at_parse(field ? field : field_env, field != NULL, &cfg.field_at))
+        return usage(argv[0]);
     log_open(!mode);
     if (!mode) {
         if (!field_at_resolve() || !field_state_resolve() || !camtool_resolve()) return 2;
