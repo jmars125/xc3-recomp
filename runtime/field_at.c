@@ -39,9 +39,10 @@
 #define FADE_COLOUR (MOD_MAIN_BASE + 0x1b4bc90) // points at the colour title_idle fades to
 #define TITLE_VTABLE (MOD_MAIN_BASE + 0x1b16090)
 #define SCREEN_VTABLE (MOD_MAIN_BASE + 0x1aff018)   // the title's UI screen
-#define HEAP_LO 0x34c000000ull       // the title object lands in the first 16 MiB from here,
-#define TITLE_HI 0x34d000000ull      // its UI screen in the first 32
-#define SCREEN_HI 0x34e000000ull
+#define OBJECTS 0x4c000000ull        // offset in the alias region, where the game's allocator has its memory (0x34c000000 with
+                                     // the region at its usual 0x300000000; memory.c mem_init may place it higher)
+#define TITLE_SPAN 0x1000000ull      // the title object lands in the first 16 MiB from there,
+#define SCREEN_SPAN 0x2000000ull     // its UI screen in the first 32
 #define TITLE_BIT 0x100u             // the world's state word: the title screen
 #define NEW_GAME_MODE 2
 #define NOTICE_FLAGS 0x270           // the title's flags word: bit 1 the notice is due, 2 on screen, 5 accepted. title_boot
@@ -50,7 +51,7 @@
 #define JUMP_FLAGS 0x17u
 #define REQ_SIZE 0x180
 #define UP_HOLD_NS 300000000ull      // the field is in play this long before the fade-in
-#define SCAN_GAP_NS 250000000ull     // between two scans of the heap
+#define SCAN_GAP_NS 250000000ull     // between two scans for an object
 #define WAIT_NS 120000000000ull      // the longest to the jump, and from the jump to the field
 
 enum { S_TITLE, S_CHOSEN, S_JUMPED, S_UP };   // the title runs; New Game is chosen; the jump is asked for; the field is up
@@ -168,12 +169,13 @@ static int is_screen(uint64_t a) {
     return plat_mem_read(a + 0xc8, &r, 8) && r == screen_req;
 }
 
-// The first object of [HEAP_LO, hi) whose first word is vt and which ok accepts, or 0. The heap is read 64 KiB at a time (a
-// read is a system call on Linux), a page at a time where a piece is not all mapped.
-static uint64_t heap_find(uint64_t hi, uint64_t vt, int (*ok)(uint64_t)) {
+// The first object in the first `span` bytes from OBJECTS whose first word is vt and which ok accepts, or 0. They are read
+// 64 KiB at a time (a read is a system call on Linux), a page at a time where a piece is not all mapped.
+static uint64_t object_find(uint64_t span, uint64_t vt, int (*ok)(uint64_t)) {
     enum { PIECE = 0x10000, PAGE = 0x1000 };
     static uint64_t buf[PIECE / 8];
-    for (uint64_t at = HEAP_LO; at < hi; at += PIECE) {
+    const uint64_t lo = mem_layout()->alias.base + OBJECTS;
+    for (uint64_t at = lo; at < lo + span; at += PIECE) {
         const uint64_t step = plat_mem_read(at, buf, PIECE) ? PIECE : PAGE;
         for (uint64_t a = at; a < at + PIECE; a += step) {
             if (step == PAGE && !plat_mem_read(a, buf, PAGE)) continue;
@@ -201,7 +203,7 @@ static void screen_close(uint64_t title, uint64_t now) {
     if (!screen) {
         if (now - last < SCAN_GAP_NS || !plat_mem_read(title + 0xb0, &screen_req, 8) || !screen_req) return;
         last = now;
-        if (!(screen = heap_find(SCREEN_HI, SCREEN_VTABLE, is_screen))) return;
+        if (!(screen = object_find(SCREEN_SPAN, SCREEN_VTABLE, is_screen))) return;
     }
     uint64_t v = 0;
     if (!plat_mem_read(screen, &v, 8) || v != SCREEN_VTABLE) done = 1;
@@ -216,7 +218,7 @@ static uint64_t title_step(uint64_t title, uint32_t word, uint64_t now) {
     if (!title) {
         if (!(word & TITLE_BIT) || now - last < SCAN_GAP_NS) return 0;
         last = now;
-        if (!(title = heap_find(TITLE_HI, TITLE_VTABLE, is_title))) return 0;
+        if (!(title = object_find(TITLE_SPAN, TITLE_VTABLE, is_title))) return 0;
     }
     if (!plat_mem_read(title, &vt, 8) || vt != TITLE_VTABLE) return 0;
     notice_accept(title);
