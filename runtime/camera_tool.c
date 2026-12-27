@@ -96,6 +96,22 @@ static int parse_line(const char *s, Pose *p) {
     return !s[strspn(s, " \t\r\n")];
 }
 
+// The poses of f into poses: 1 with at least one, else 0 with the line that is wrong in *ln, or 0 there for a file without any.
+static int read_poses(FILE *f, int *ln) {
+    char line[256];
+    npose = 0;
+    poses = calloc(MAX_POSES, sizeof *poses);
+    if (!poses) rt_fatal("cam: out of memory");
+    for (*ln = 1; fgets(line, sizeof line, f); ++*ln) {
+        const char *s = line + strspn(line, " \t\r\n");
+        if (!*s || *s == '#') continue;
+        if (npose == MAX_POSES || !parse_line(s, &poses[npose]) || (npose && poses[npose].ms < poses[npose - 1].ms)) return 0;
+        npose++;
+    }
+    *ln = 0;
+    return npose > 0;
+}
+
 // main.c, before the game starts: 0 (with the reason logged) refuses the run.
 static int load_poses(const char *path) {
     FILE *f = fopen(path, "r");
@@ -103,17 +119,11 @@ static int load_poses(const char *path) {
         rt_log("cam: cannot read XC3_CAM_FILE %s", path);
         return 0;
     }
-    poses = calloc(MAX_POSES, sizeof *poses);
-    char line[256];
-    int ok = poses != NULL;
-    for (int ln = 1; ok && fgets(line, sizeof line, f); ln++) {
-        const char *s = line + strspn(line, " \t\r\n");
-        if (!*s || *s == '#') continue;
-        ok = npose < MAX_POSES && parse_line(s, &poses[npose]) && (!npose || poses[npose].ms >= poses[npose - 1].ms);
-        if (ok) npose++;
-        else rt_log("cam: %s:%d is not @<ms>[~] x y z yaw pitch, in ascending order (at most %d)", path, ln, MAX_POSES);
-    }
+    int ln;
+    const int ok = read_poses(f, &ln);
     fclose(f);
+    if (!ok && ln) rt_log("cam: %s:%d is not @<ms>[~] x y z yaw pitch, in ascending order (at most %d)", path, ln, MAX_POSES);
+    else if (!ok) rt_log("cam: XC3_CAM_FILE %s has no poses", path);
     return ok;
 }
 
@@ -335,7 +345,7 @@ void camtool_init(void) {
     if (npose) rt_log("cam: %d poses from XC3_CAM_FILE", npose);
 }
 
-// --selftest: the pose lines, XC3_PLAYER_HOLD's syntax and the flight's curve. Returns the failures.
+// --selftest: the pose lines and files, XC3_PLAYER_HOLD's syntax and the flight's curve. Returns the failures.
 int camtool_selftest(void) {
     int bad = 0;
     static const struct { const char *s; int ok, fly; } l[] = {
@@ -348,6 +358,22 @@ int camtool_selftest(void) {
             printf("  FAIL: XC3_CAM_FILE line %u\n", i);
             bad++;
         }
+    }
+    static const struct { const char *s; int ok, ln; } files[] = {   // ln: the line refused
+        {"# a flight\n@0 1 2 3 4 5\n\n@9~ 1 2 3 4 5", 1, 0}, {"", 0, 0}, {"# nothing\n\n", 0, 0}, {"@9 1 2 3 4 5\n@8 1 2 3 4 5\n", 0, 2}};
+    for (unsigned i = 0; i < sizeof files / sizeof *files; i++) {
+        FILE *f = tmpfile();
+        if (!f) break;   // no place for a temporary file
+        fputs(files[i].s, f);
+        rewind(f);
+        int ln;
+        if (read_poses(f, &ln) != files[i].ok || ln != files[i].ln) {
+            printf("  FAIL: XC3_CAM_FILE file %u\n", i);
+            bad++;
+        }
+        fclose(f);
+        free(poses);
+        poses = NULL, npose = 0;
     }
     static const struct { const char *s; int ok; float back, down; } h[] = {
         {"camera", 1, 0, 3}, {"camera,2", 1, 2, 3}, {"camera,0,-100", 1, 0, -100}, {"camera,", 0, 0, 0}, {"camerax", 0, 0, 0},
