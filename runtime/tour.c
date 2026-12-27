@@ -55,6 +55,14 @@ static uint64_t env_u(const char *name, uint64_t def) {
     return v && *v ? strtoull(v, NULL, 10) : def;
 }
 
+static void tour_tick(Cpu *c);
+
+// Switches the set on and gives its site tour_tick: XC3_TOUR (tour_init) or --field-at (field_at.c), one of the two in a run.
+void tour_hook_on(void) {
+    rt_patch_switch(rt_patch_set("tour"), 1);
+    rt_register_host((uint64_t)(uintptr_t)rt_patch_page() + TOUR_HOOK, tour_tick);
+}
+
 static uint64_t frames(void) { return __atomic_load_n(&gfx_counters.frames, __ATOMIC_RELAXED); }
 
 // The world's state block, or NULL before the world exists.
@@ -93,8 +101,11 @@ static void state_log(const char *what, const uint8_t *st) {
 }
 
 static void tour_tick(Cpu *c) {
+    uint64_t self = c->x[0];
+    field_at_world_tick(c, self);   // --field-at
+    camtool_world_tick(c);          // XC3_PLAYER_HOLD
     if (!n) return;
-    uint64_t self = c->x[0], now = plat_now_ns(), frame = frames();
+    uint64_t now = plat_now_ns(), frame = frames();
     if (phase == 0) {
         if (now - t0 < start_ns) return;
         phase = 1;
@@ -145,6 +156,7 @@ static void tour_tick(Cpu *c) {
 }
 
 void tour_init(void) {
+    if (rt_config()->field_at) return;   // XC3_TOUR is the list --field-at looks its destination up in
     const char *list = cfg_get("XC3_TOUR");
     if (!list || !*list || !strcmp(list, "0") || !rt_patch_enabled(rt_patch_set("tour"))) return;
     FILE *f = fopen(list, "r");
@@ -167,6 +179,6 @@ void tour_init(void) {
     snprintf(out_dir, sizeof out_dir, "%s", o && *o ? o : "tour");
     plat_file_mkdir_p(out_dir);
     t0 = plat_now_ns();
-    rt_register_host((uint64_t)(uintptr_t)rt_patch_page() + TOUR_HOOK, tour_tick);
+    tour_hook_on();
     rt_log("tour: %u destinations from %s, lines %u..%u, captures in %s", n, list, idx, end_idx - 1, out_dir);
 }

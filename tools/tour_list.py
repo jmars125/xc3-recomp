@@ -17,8 +17,19 @@ key ^ 0xF3F35353. The node table is a double-array trie of (next, prev) i32 pair
 is next ^ c when its prev is i; next < 0 is a leaf whose rest of the path is a NUL-terminated string at string
 offset -next, followed by the u32 file index. File entries (0x18 bytes): offset u64, compressed size, uncompressed
 size, flags, id. Flag 2: an xbc1 block (type 1 zlib, 3 zstd; sizes at +8, +0xc; data at +0x30).
+
+--catalog <file> writes where each jump arrives instead of printing the list, for the camera-flight benchmark
+(docs/benchmark.md); it too stays under build/. One line per jump that has a position, in metres with y up:
+
+    jump <jump id> <map> <formation hash> <x> <y> <z> <yaw> | <landmark name>
+
+The formation hash names a row of prg.bdat's placement table for the jump's map, which holds the position and a rotation
+(Euler angles, applied as Rz * Ry * Rx). The yaw is the heading of the rotated +z in degrees, 0 along +z and positive
+towards +x. The name is the place-name row (English system.bdat) the landmark's LocationName column points at; a few
+jumps have none.
 """
 import json
+import math
 import struct
 import sys
 import zlib
@@ -146,23 +157,69 @@ def tables(blob):
     return [Table(blob, struct.unpack_from('<I', blob, 16 + i * 4)[0]) for i in range(n)]
 
 
-def main(romfs):
+PLACEMENT_TABLE = 0xcb74ac0d   # hashes of names the game does not ship: the table, and its columns
+PLACE_MAP, PLACE_HASH = 0xf96161ce, 0xce48890e
+PLACE_POS = (0x2814d70c, 0xdd29f651, 0x3dbac09d)
+PLACE_ROT = (0xd05770a1, 0xaa41f0c7, 0xb9fa81e9)
+
+
+def heading(rx, ry, rz):
+    x, y, z = 0.0, -math.sin(rx), math.cos(rx)
+    x, z = x * math.cos(ry) + z * math.sin(ry), -x * math.sin(ry) + z * math.cos(ry)
+    x = x * math.cos(rz) - y * math.sin(rz)
+    return math.degrees(math.atan2(x, z))
+
+
+def place_names(ar):
+    """LocationName id -> text: the one table of system.bdat with a single string column whose first rows name regions."""
+    for t in tables(ar.read('/bdat/gb/game/system.bdat')):
+        text = [c[0] for c in t.cols if c[1] == 7]
+        if len(text) == 1 and 500 <= t.nrow <= 700 and any(str(t.row(i)[text[0]]).endswith('Region') for i in range(8)):
+            return {t.base + i: t.row(i)[text[0]] for i in range(t.nrow)}
+    return {}
+
+
+def write_catalog(ar, jumps, locations, out):
+    """jumps: [(jump id, map, formation hash)]; locations: jump id -> LocationName id."""
+    names, places = place_names(ar), {}
+    t = next(t for t in tables(ar.read('/bdat/prg.bdat')) if t.name == PLACEMENT_TABLE)
+    for i in range(t.nrow):
+        r = t.row(i)
+        places.setdefault((r[PLACE_MAP], r[PLACE_HASH]), r)
+    lines = []
+    for jump, map_id, formation in jumps:
+        r = places.get((map_id, formation))
+        if r:
+            lines.append('jump %d %d %08x %.3f %.3f %.3f %.2f | %s\n' % (
+                jump, map_id, formation, *(r[c] for c in PLACE_POS), heading(*(r[c] for c in PLACE_ROT)),
+                names.get(locations.get(jump), '')))
+    Path(out).write_text(''.join(lines), encoding='utf-8')
+    print(f'{out}: {len(lines)} of {len(jumps)} jumps')
+
+
+def main(romfs, catalog=None):
     ar = Archive(romfs)
-    want = murmur3('MapJumpID')
-    ids = set()
+    want, location = murmur3('MapJumpID'), murmur3('LocationName')
+    ids, locations = set(), {}
     for t in tables(ar.read('/bdat/map.bdat')):
         if t.nrow and any(c[0] == want for c in t.cols):
-            ids.update(t.row(i)[want] for i in range(t.nrow))
+            for r in map(t.row, range(t.nrow)):
+                ids.add(r[want])
+                if r.get(location):
+                    locations.setdefault(r[want], r[location])
     ids.discard(0)
     names = ('SYS_MapJumpList', murmur3('SYS_MapJumpList'))
     jump = next(t for t in tables(ar.read('/bdat/sys.bdat')) if t.name in names)
     col_map, col_hash = jump.cols[1][0], jump.cols[2][0]
-    for i in sorted(ids):
-        r = jump.row(i - jump.base)
-        print(i, r[col_map], '%08x' % r[col_hash])
+    jumps = [(i, r[col_map], r[col_hash]) for i in sorted(ids) for r in [jump.row(i - jump.base)]]
+    if catalog:
+        write_catalog(ar, jumps, locations, catalog)
+        return
+    for i, map_id, formation in jumps:
+        print(i, map_id, '%08x' % formation)
 
 
 if __name__ == '__main__':
-    if len(sys.argv) != 2:
+    if len(sys.argv) != 2 and not (len(sys.argv) == 4 and sys.argv[2] == '--catalog'):
         sys.exit(__doc__)
-    main(sys.argv[1])
+    main(sys.argv[1], *sys.argv[3:])

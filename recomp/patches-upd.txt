@@ -123,3 +123,18 @@ site orbs main 493d50 91000508 cb480d08 91000508
 # for a media with no archive, and the game reads the mod's file from rom: with its own size.
 set modfiles XC3_MOD_ARCHIVE 1
 site modfiles main 12577b8 d37df129 d37df129 @call:f20
+
+# camtool (XC3_CAM_FILE, camera_tool.c): the camera flight of the benchmark (docs/benchmark.md). Each frame the
+# renderer's per-view setup (main+0xeb7334: view in x0, its index in x1) copies the view's camera data into the render
+# camera the frame draws and measures level of detail with. The site is the bl to it; view_hook rewrites the pose in that
+# data and then calls the setup itself. Nothing the setup returns is read. The runtime
+# switches the set on for a flight or the character count and off otherwise, whatever XC3_CAMTOOL says.
+set camtool XC3_CAMTOOL 0
+site camtool main eb7320 94000005 @call:f30
+
+# playerlog (XC3_PLAYER_HOLD, XC3_WORLD_LOG, camera_tool.c): the end of every character's update (party, monsters and
+# NPCs alike), with the character in x19. The site is the mov x0, x19 there; char_hook makes it itself and records that the
+# character updated. The runtime switches the set on for the two options and off otherwise,
+# whatever XC3_PLAYERLOG says.
+set playerlog XC3_PLAYERLOG 0
+site playerlog main b4687c aa1303e0 @call:f38

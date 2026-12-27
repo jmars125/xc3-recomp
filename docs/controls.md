@@ -101,6 +101,8 @@ A test tool that reaches the field of every region without anyone playing (`runt
 
 The tour records every pipeline and shader variant it meets in `pipeline-keys.bin` and `shader-answers.bin` next to the exe. `tools/pipeline_list.py merge --keys <pipeline-keys.bin>... --answers <shader-answers.bin>...` adds them to the lists the setup ships (`tools/data/pipeline-keys-xc3-2.2.1.bin.gz`, `tools/data/shader-variants-xc3-2.2.1.bin.gz`): `tools/prepare_shaders.py` translates the variants at install and appends the pipelines to the install's `pipeline-keys.bin`, which the boot prewarm builds, so a first visit meets its pipelines built. Neither list holds game code: a record is Vulkan state and shader hashes. Played installs merge the same way.
 
+The camera-flight benchmark, which measures frame times along fixed routes, uses the same list: [benchmark.md](benchmark.md).
+
 ## RenderDoc capture (blocked)
 
 `XC3_RDOC=<frame>[,...]` (`runtime/rdoc_win.c`; `XC3_RDOC_DIR`, `XC3_RDOC_DLL`) loads RenderDoc before `vkCreateInstance`. RenderDoc hides `VK_EXT_external_memory_host`, which the back end requires for guest pool imports (`runtime/vk_memory.c`), so device creation fails under it. A capture needs a copy-based pool fallback first.

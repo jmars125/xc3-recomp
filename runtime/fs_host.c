@@ -425,6 +425,11 @@ static void commit_main(void *arg) {
 
 static uint32_t save_commit(void) {
     save_wait_commit();   // the previous Commit
+    if (rt_config()->field_at) {   // a field start has no save behind it: its Commit would replace the profile's own
+        static int dropped;
+        if (!dropped++) rt_log("fs commit save: dropped, --field-at writes no save (logged once)");
+        return 0;
+    }
     static int quiet;
     if (!plat_cas32(&save_dirty, 0, 0)) {
         if (!quiet++) rt_log("fs commit save: nothing changed (logged once)");

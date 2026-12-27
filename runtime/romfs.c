@@ -823,6 +823,15 @@ static uint32_t read_raw(uint64_t *out, uint64_t h, int64_t offset, void *buffer
     return 0;
 }
 
+// The RomFS path of an open handle, a string that lives as long as the index.
+static const char *handle_path(uint64_t h) {
+    plat_mutex_lock_shared(&lock);
+    uint64_t i = handles[h - ROMFS_HANDLE_BASE];
+    plat_mutex_unlock_shared(&lock);
+    if (!i) return "";
+    return i - 1 < file_count ? entry_name(entry(i - 1)) : added[i - 1 - file_count];
+}
+
 // Reads with the button prompt patch (prompts.c) on top.
 uint32_t romfs_read(uint64_t *out, uint64_t h, int64_t offset, void *buffer, uint64_t size) {
     PlatFile *f;
@@ -831,6 +840,7 @@ uint32_t romfs_read(uint64_t *out, uint64_t h, int64_t offset, void *buffer, uin
     if (buffer && prompts_payload(base, offset, buffer, size, out)) return 0;
     uint32_t r = read_raw(out, h, offset, buffer, size);
     if (!r && buffer) prompts_header(h, base, offset, buffer, *out, read_raw);
+    if (!r && __atomic_load_n(&settle_watch, __ATOMIC_RELAXED)) settle_note_read(handle_path(h), offset, *out);   // XC3_SETTLE
     return r;
 }
 

@@ -48,6 +48,7 @@ enum { PERF_CNT_PIPE_ASYNC, PERF_CNT_PIPE_SKIP, PERF_CNT_TEX_UP, PERF_CNT_TEX_RE
        PERF_CNT_WB, PERF_CNT_WB_SKIP, PERF_CNT_N };
 void perf_count(int kind);
 void perf_present(uint64_t frame);
+int perf_selftest(void);                        // XC3_FT_WINDOW's syntax; the failures
 void perf_summary_flush(void);                  // prints the frame-time summary of the running period (exit); the 60 s lines come from perf_present
 void gfx_exit_log(void);                        // back end's lines for the exit summary (weak no-op in prof_win.c)
 void perf_gpu_wait(uint64_t t0);                // a wait for a GPU fence ended (any thread; the render thread's also counts as PERF_FENCE)
@@ -272,6 +273,26 @@ void rt_patch_switch(int set, int on);                     // at run time (live 
                                                            // the next time it runs
 void *rt_patch_page(void);                                 // the page the patched code reads (NULL without the table)
 void tour_init(void);                                      // tour.c: XC3_TOUR, before hostfn_seal
+void tour_hook_on(void);                                   // the world tick calls tour_tick, once a frame
+// ---- the camera-flight benchmark's options (docs/benchmark.md), all off by default. *_resolve: main.c, before the game
+// starts, 0 refuses the run; *_init: rt_boot, before hostfn_seal; *_selftest: the parsers, the number of failures.
+int field_at_parse(const char *s, int arg, uint32_t *id);   // --field-at (arg) or XC3_FIELD_AT; 0: refused
+int field_at_resolve(void), field_state_resolve(void), camtool_resolve(void);
+void field_at_init(void), camtool_init(void), settle_init(void);
+int field_at_selftest(void), field_state_selftest(void), camtool_selftest(void), settle_selftest(void);
+void field_at_world_tick(Cpu *c, uint64_t self);           // field_at.c: --field-at, from tour_tick
+int field_at_up(void);                                     // the field it asked for is in play
+void field_state_init(void);                               // field_state.c: XC3_FIELD_PARTY, XC3_FIELD_FLAGS and
+void field_state_apply(Cpu *c, uint64_t handle);           // XC3_FIELD_WEATHER, called by field_at.c
+void field_weather_tick(Cpu *c, uint64_t state, uint32_t word);
+void camtool_world_tick(Cpu *c);                           // camera_tool.c: XC3_PLAYER_HOLD, from tour_tick
+int64_t camtool_flight_start_ms(void);                     // XC3_CAM_FILE's first keyframe, -1 without a flight
+int camtool_placed(void);                                  // the camera is at one of its poses
+extern int settle_watch;                                   // settle.c: XC3_SETTLE waits for the area to load
+void settle_note_read(const char *path, int64_t offset, uint64_t bytes);
+void settle_frame(const int64_t counts[]);
+int settle_held(void);                                     // the flight clock stands at the first keyframe
+int64_t settle_clock_us(void);                             // the flight clock: frame_step_world_us less that hold
 void ether_orbs_init(void);                                // ether_orbs.c: patch set orbs, before hostfn_seal
 void mod_archive_boot(void);                               // mod_archive.c: patch set modfiles, before hostfn_seal
 void frame_step_init(void);                                // after rt_patches_init: the real-time step's first value
@@ -294,10 +315,10 @@ int rt_knob(const char *name, const char *def);
 void frame_step_present(uint64_t display_ns, int interval); // nvnQueuePresentTexture: the frame's display time and
                                                            // present interval (60 Hz ticks)
 // ---- boot (boot.c, main.c)
-typedef struct { const char *exefs, *romfs, *profile; int boot; double seconds; const char *shot, *gpu; } RtConfig;
+typedef struct { const char *exefs, *romfs, *profile; int boot; double seconds; const char *shot, *gpu; uint32_t field_at; } RtConfig;
                                                            // romfs: directory with romfs.bin and index.json;
                                                            // frames: --frames N (0 = no limit); shot: --shot
-                                                           // PATH; gpu: XC3_GPU
+                                                           // PATH; gpu: XC3_GPU; field_at: --field-at (0: none)
 const RtConfig *rt_config(void);
 void rt_boot_event(const char *what, Cpu *c, const char *detail);   // checkpoint log; "nvn" ends --boot
 void rt_boot(void);                                        // boot.c
