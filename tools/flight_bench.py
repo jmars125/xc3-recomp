@@ -269,7 +269,7 @@ def load(name):
     return json.loads(path.read_text(encoding='utf-8'))
 
 
-def comparison(a, b):
+def comparison(a, b, names=('A', 'B')):
     rows = [f'{"route":<10}{"runs":>7}' + ''.join(f'{h:>26}' for h, _, _ in SHOW[:4])]
     for name in ROUTES:
         ra, rb = a['routes'].get(name), b['routes'].get(name)
@@ -280,6 +280,8 @@ def comparison(a, b):
             x, y = med(ra, k), med(rb, k)
             row += f'{f"{x:.{p}f} > {y:.{p}f} ({(y / x - 1) * 100:+.1f}%)":>26}'
         rows.append(row + ('  the flights differ' if ra[0]['flight'] != rb[0]['flight'] else ''))
+    common = [n for n in ROUTES if a['routes'].get(n) and b['routes'].get(n)]
+    rows += [f'{side}: {note}' for side, result in zip(names, (a, b)) for n in common for note in notes(n, result['routes'][n])]
     if a['machine'] != b['machine']:
         rows.append('the machines differ')
     for k in sorted(a['settings'].keys() | b['settings'].keys()):
@@ -393,6 +395,10 @@ def selftest():
     a = dict(machine='m', settings={'XC3_A': '1'}, routes=routes)
     b = dict(machine='m', settings={}, routes={'keves': [{**slow, 'fps': 110.0}]})
     assert '(+10.0%)' in comparison(a, b) and 'XC3_A: 1 > None' in comparison(a, b) and 'differ' not in comparison(a, b)
+    assert 'limit' not in comparison(a, b)
+    b['routes']['keves'] = [{**run, 'settle_capped': True, 'hold_lost': 1, 'flight': 'x'}]
+    text = comparison(a, b, ('one', 'two'))
+    assert all(w in text for w in ('two: keves: close', 'still loading', 'left behind')) and 'one: ' not in text
     print('flight_bench selftest: ok')
     return 0
 
@@ -411,7 +417,7 @@ def main():
     if args.selftest:
         return selftest()
     if args.compare:
-        print(comparison(*map(load, args.compare)))
+        print(comparison(*map(load, args.compare), names=args.compare))
         return 0
     names = args.only.split(',')
     if set(names) - set(ROUTES):

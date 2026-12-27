@@ -22,7 +22,7 @@ python tools\flight_bench.py --compare before after
 
 The flights take about 6.5 minutes a pass, plus the loads. `--only keves` flies one route (29 s), `--exe` names another build, and `--dry-run` only writes the flights. Close other programs and leave the game's window in front.
 
-Results are in `build/flight-bench/<name>/`: `results.txt` (the table), `results.json`, the flights and each run's log. The same `--name` again adds runs, as long as the machine, the exe and the settings are the same. A route's numbers are the medians of its runs. A run whose field never came up, whose flight started before the field was up or whose flight was cut short does not count, and the exit code is then 1.
+Results are in `build/flight-bench/<name>/`: `results.txt` (the table), `results.json`, the flights and each run's log. The same `--name` again adds runs, as long as the machine, the exe and the settings are the same. A route's numbers are the medians of its runs. A run whose field never came up, whose flight started before the field was up or whose flight was cut short does not count, and the exit code is then 1. Notes below the table, and below a comparison for both sides, name what makes a number doubtful: a rate near the frame limit, an area that still loaded, a party left behind.
 
 ## What is measured
 
