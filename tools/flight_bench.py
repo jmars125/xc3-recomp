@@ -183,21 +183,28 @@ def flight_text(keys):
 
 
 # ---- one run
-WINDOW = re.compile(r'frametime: window (\d+)-\d+ ms: (\d+) frames in ([\d.]+) s, mean ([\d.]+) fps, p50/p95/p99 '
+WINDOW = re.compile(r'frametime: window (\d+)-(\d+) ms: (\d+) frames in ([\d.]+) s, mean ([\d.]+) fps, p50/p95/p99 '
                     r'([\d.]+)/([\d.]+)/([\d.]+) ms, max ([\d.]+) ms at (\d+) ms, over 100 ms (\d+); '
                     r'pipelines built (\d+) waited (\d+)( \(incomplete\))?')
 
 
 def parse_log(text):
     """A run's numbers; a ValueError says why it does not count."""
-    if 'field: up at' not in text:
+    up = re.search(r'field: up at .*, world (-?\d+) ms', text)
+    if not up:
         raise ValueError('the field never came up')
     m = WINDOW.search(text)
-    if not m or m.group(13):
+    if not m or m.group(14):
         raise ValueError('the flight was not flown to its end')
+    # The window and the character lines are on the flight clock, which XC3_SETTLE holds at the first keyframe; the field's
+    # line is on the world clock. The hold's length turns the start of the flight into world time.
+    lo, hi = int(m.group(1)), int(m.group(2))
+    held = re.search(r'settle: .*the flight clock runs (\d+) ms behind', text)
+    if lo + (int(held.group(1)) if held else 0) < int(up.group(1)):
+        raise ValueError('the flight started before the field was up')
     keys = ('frames', 'seconds', 'fps', 'p50', 'p95', 'p99', 'max', 'max_at', 'over100', 'built', 'waited')
-    run = {k: float(v) if '.' in v else int(v) for k, v in zip(keys, m.groups()[1:12])}
-    chars = [int(n) for t, n in re.findall(r'world: at (\d+) ms (\d+) characters', text) if int(t) > int(m.group(1))]
+    run = {k: float(v) if '.' in v else int(v) for k, v in zip(keys, m.groups()[2:13])}
+    chars = [int(n) for t, n in re.findall(r'world: at (\d+) ms (\d+) characters', text) if lo < int(t) <= hi]
     run.update(chars=statistics.median(chars) if chars else 0, chars_max=max(chars, default=0),
                hold_lost=text.count('hold let go'), settle_capped='settle: cap reached' in text)
     return run
@@ -362,16 +369,22 @@ def selftest():
     lines = flight_text(keys).splitlines()
     assert lines[0].startswith('@0 ') and lines[1].startswith('@4000~ ') and lines[0].split()[1:] == lines[1].split()[1:]
     log = ('[host] field: up at jump 717 (map 21), 0.54 s after the jump, world 2122 ms\n[host] world: at 4000 ms 99 characters update\n'
+           '[host] settle: quiet at world 5929 ms (last load at 3929 ms: 2 textures created); the flight clock runs 1929 ms behind the world clock\n'
            '[host] world: at 5000 ms 7 characters update\n[host] world: at 6000 ms 9 characters update\n'
+           '[host] world: at 33000 ms 99 characters update\n'   # past the window's end, like the one at its start
            '[host] frametime: window 4000-32921 ms: 10332 frames in 28.9 s, mean 357.3 fps, p50/p95/p99 3.00/4.50/4.75 ms, '
            'max 5.33 ms at 18301 ms, over 100 ms 0; pipelines built 3 waited 1')
     run = parse_log(log)
     assert (run['frames'], run['fps'], run['p99'], run['max_at'], run['built'], run['waited']) == (10332, 357.3, 4.75, 18301, 3, 1)
     assert (run['chars'], run['chars_max'], run['hold_lost'], run['settle_capped']) == (8, 9, 0, False)
-    for bad in (log + ' (incomplete)', log.replace('field: up', ''), log[:300]):
+    late = log.replace('world 2122 ms', 'world 40000 ms')   # up long after the first keyframe's time
+    assert parse_log(late.replace('1929 ms behind', '38000 ms behind'))['fps'] == 357.3   # the clock was held for it
+    for bad, why in ((log + ' (incomplete)', 'to its end'), (log.replace('field: up', ''), 'never came up'), (log[:300], 'to its end'),
+                     (late, 'before the field'), (re.sub('.*settle.*\n', '', late), 'before the field')):
         try:
             parse_log(bad)
-        except ValueError:
+        except ValueError as e:
+            assert why in str(e), (why, e)
             continue
         raise AssertionError(bad)
     slow = {**run, 'fps': 100.0, 'flight': 'x'}
