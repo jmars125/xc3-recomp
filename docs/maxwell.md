@@ -191,6 +191,9 @@ Grep-level look on 2026-10-22, statuses updated 2026-10-26; "saw" is what the gr
     with `VK_EXT_attachment_feedback_loop_layout` and `dynamicRenderingLocalRead` the target moves to the feedback
     layout and a by-region barrier precedes the draw; without them the pass restarts behind a full barrier
     (`XC3_FEEDBACK`). **Fixed.**
+    Depth and stencil always take the restart: one draw with the depth/stencil feedback flag made NVIDIA's driver 617.42
+    shade depth-rejected pixels in every later draw of the queue. Depth and stencil writes are tracked apart, since a draw
+    that only tests or writes stencil leaves the depth that a later draw samples unchanged.
 11. **Border colours.** `vk_texture.c` `make_sampler`: custom colour only with `customBorderColorWithoutFormat`, else transparent
     black; integer formats use the float path. Confirm the RX 9070 reports the feature (grass map needs 0.5).
     **OK if supported.**

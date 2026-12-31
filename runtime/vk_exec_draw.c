@@ -1048,7 +1048,9 @@ static VkDescriptorBufferInfo ssbo_info(VkExec *ex, int st, const GfxShaderRes *
 // - VK_FEEDBACK_LAYOUT: the image is learned (VkTexImage.fb_learned; it has the feedback usage since its creation), the
 //   pass restarts once with it in ATTACHMENT_FEEDBACK_LOOP_OPTIMAL_EXT, and from then on its passes attach it in that
 //   layout, its descriptors carry that layout, the draws that sample it use a pipeline with the feedback flag
-//   (VkPipeState.feedback) and a by-region barrier precedes such a draw.
+//   (VkPipeState.feedback) and a by-region barrier precedes such a draw. Colour targets only: a depth/stencil target the
+//   pass wrote is read behind a restart. One draw with the depth/stencil feedback flag made NVIDIA's driver (617.42, RTX
+//   4070 Ti) shade depth-rejected pixels in every later draw of the queue, until the program ended.
 // - VK_FEEDBACK_RESTART: the pass ends and restarts behind the full barrier (vk_exec_pass_begin).
 static int in_fbl(const VkExec *ex, VkImage img) {
     for (int i = 0; i < ex->nfbl; i++)
@@ -1056,17 +1058,17 @@ static int in_fbl(const VkExec *ex, VkImage img) {
     return 0;
 }
 
-// The image and the levels [l0, l1) and layers [a0, a1) a texture's view covers.
-typedef struct { VkImage image; uint32_t l0, l1, a0, a1; } SubRange;
+// The image and the levels [l0, l1) and layers [a0, a1) a texture's view covers; stencil: it reads the stencil plane.
+typedef struct { VkImage image; uint32_t l0, l1, a0, a1, stencil, pad; } SubRange;
 
 static SubRange sub_of(const VkTexImage *img, const view_t *v, int hv) {
-    SubRange r = {img->image, 0, img->levels, 0, img->layers};
+    SubRange r = {img->image, 0, img->levels, 0, img->layers, vk_exec_view_aspect(img, v, hv) == VK_IMAGE_ASPECT_STENCIL_BIT};
     if (hv && v->set_levels) r.l0 = v->base_level, r.l1 = v->base_level + (v->nlevels ? v->nlevels : img->levels);
     if (hv && v->set_layers) r.a0 = v->min_layer, r.a1 = v->min_layer + (v->nlayers ? v->nlayers : img->layers);
     return r;
 }
 
-// Attachment slots of the open pass (bit 8 depth) whose subresource r covers.
+// Attachment slots of the open pass (VK_EXEC_FB_DEPTH, VK_EXEC_FB_STENCIL: the plane r reads) whose subresource r covers.
 static uint32_t attached_as(const VkExec *ex, const SubRange *r) {
     uint32_t m = 0;
     if (!r->image) return 0;
@@ -1075,7 +1077,7 @@ static uint32_t attached_as(const VkExec *ex, const SubRange *r) {
         if ((i < 8 && i >= ex->pass_ncolor) || t->image != r->image) continue;
         if (t->level < r->l0 || t->level >= r->l1) continue;
         if (!t->is3d && (t->base_layer + t->layers <= r->a0 || t->base_layer >= r->a1)) continue;
-        m |= 1u << i;
+        m |= i < 8 ? 1u << i : r->stencil ? VK_EXEC_FB_STENCIL : VK_EXEC_FB_DEPTH;
     }
     return m;
 }
@@ -1149,8 +1151,8 @@ static uint32_t feedback_prepare(VkExec *ex, const GfxShader *fs) {
     if (d) vk_exec_frame.fb_draws++;
     if (d & ~(mode == VK_FEEDBACK_LAYOUT ? ex->fbl_mask : 0)) {
         if (mode == VK_FEEDBACK_LAYOUT)
-            for (uint32_t i = 0; i < 9; i++) {
-                const VkExecTarget *t = i < 8 ? &ex->color[i] : &ex->depth;
+            for (uint32_t i = 0; i < 8; i++) {   // colour only
+                const VkExecTarget *t = &ex->color[i];
                 if ((d >> i & 1) && t->img && t->img->fb_usage) ((VkTexImage *)t->img)->fb_learned = 1;
             }
         vk_exec_pass_end(ex);
@@ -1172,15 +1174,21 @@ static void feedback_barrier(VkExec *ex) {
                            .memoryBarrierCount = 1, .pMemoryBarriers = &mb};
     vkCmdPipelineBarrier2(ex->cb, &di);
     ex->recorded++;
-    ex->fb_dirty = 0;
+    ex->fb_dirty &= VK_EXEC_FB_DEPTH | VK_EXEC_FB_STENCIL;   // these are read behind a restart only
     vk_exec_frame.fb_barriers++;
 }
 
 // Marks the attachments the draw with state s writes: colour targets with a nonzero effective write mask, depth with
-// depth writes or the stencil test on.
+// depth writes, stencil with a stencil operation other than KEEP.
+static int stencil_written(const ds_st *d) {
+    return d->st && !(d->fail_f == NVN_STENCIL_OP_KEEP && d->zfail_f == NVN_STENCIL_OP_KEEP && d->zpass_f == NVN_STENCIL_OP_KEEP &&
+                      d->fail_b == NVN_STENCIL_OP_KEEP && d->zfail_b == NVN_STENCIL_OP_KEEP && d->zpass_b == NVN_STENCIL_OP_KEEP);
+}
+
 static void feedback_written(VkExec *ex, const VkPipeState *s) {
     if (vk_ctx()->feedback == VK_FEEDBACK_OFF) return;
-    if (ex->depth.image && !(ex->fb_dirty & 0x100) && ((s->ds.dt && s->ds.dw) || s->ds.st)) ex->fb_dirty |= 0x100;
+    if (ex->depth.image && s->ds.dt && s->ds.dw) ex->fb_dirty |= VK_EXEC_FB_DEPTH;
+    if (ex->depth.image && stencil_written(&s->ds)) ex->fb_dirty |= VK_EXEC_FB_STENCIL;
     for (uint32_t i = 0; i < ex->pass_ncolor; i++)
         if (ex->color[i].image && !(ex->fb_dirty >> i & 1) && vk_pipeline_target_wmask(s, (int)i)) ex->fb_dirty |= 1u << i;
 }
@@ -2431,7 +2439,7 @@ static int prepare_draw(VkExec *ex, int prim, int32_t count, int restart) {
     }
     log_repacks(ex, &s);
     s.vs = vs, s.fs = fs, s.gs = gs;
-    s.feedback = (uint8_t)((fbl & 0xff ? 1 : 0) | (fbl & 0x100 ? 2 : 0));
+    s.feedback = fbl != 0;
     s.prim = (uint8_t)prim;
     s.depth_minus_w = (uint8_t)(nvn_depth_minus_w() != 0);
     s.y_flip = 1;

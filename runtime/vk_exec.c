@@ -699,12 +699,12 @@ void vk_exec_pass_begin(VkExec *ex) {
     VkImageAspectFlags wasp[9];
     int nwant = 0;
     uint32_t fbl = 0;
-    for (uint32_t i = 0; i < 9; i++) {
-        const VkExecTarget *t = i < 8 ? &ex->color[i] : &ex->depth;
-        if ((i < 8 && i >= ex->pass_ncolor) || !t->image || !t->img || !t->img->fb_learned) continue;
+    for (uint32_t i = 0; i < ex->pass_ncolor; i++) {
+        const VkExecTarget *t = &ex->color[i];
+        if (!t->image || !t->img || !t->img->fb_learned) continue;
         fbl |= 1u << i;
         if (has_image(want, nwant, t->image)) continue;
-        want[nwant] = t->image, wasp[nwant++] = i < 8 ? VK_IMAGE_ASPECT_COLOR_BIT : t->img->aspect;
+        want[nwant] = t->image, wasp[nwant++] = VK_IMAGE_ASPECT_COLOR_BIT;
     }
     barrier_to(ex, want, wasp, nwant);   // passes, clears, copies and dispatches see each other's results
     ex->fbl_mask = fbl;
@@ -722,8 +722,7 @@ void vk_exec_pass_begin(VkExec *ex) {
     const VkExecTarget *d = &ex->depth;
     if (d->image) {
         VkRenderingAttachmentInfo a = {.sType = VK_STRUCTURE_TYPE_RENDERING_ATTACHMENT_INFO, .imageView = view_of(ex, d),
-                                       .imageLayout = fbl >> 8 & 1 ? VK_IMAGE_LAYOUT_ATTACHMENT_FEEDBACK_LOOP_OPTIMAL_EXT
-                                                                   : VK_IMAGE_LAYOUT_GENERAL,
+                                       .imageLayout = VK_IMAGE_LAYOUT_GENERAL,
                                        .loadOp = VK_ATTACHMENT_LOAD_OP_LOAD, .storeOp = VK_ATTACHMENT_STORE_OP_STORE};
         if (d->aspect & VK_IMAGE_ASPECT_DEPTH_BIT) da = a;
         if (d->aspect & VK_IMAGE_ASPECT_STENCIL_BIT) sa = a;
@@ -822,7 +821,9 @@ static void clear_attachment(VkExec *ex, const VkClearAttachment *a) {
     if (!cr.rect.extent.width || !cr.rect.extent.height) return;
     vkCmdClearAttachments(ex->cb, 1, a, 1, &cr);
     ex->recorded++;
-    ex->fb_dirty |= a->aspectMask & VK_IMAGE_ASPECT_COLOR_BIT ? 1u << a->colorAttachment : 0x100u;
+    if (a->aspectMask & VK_IMAGE_ASPECT_COLOR_BIT) ex->fb_dirty |= 1u << a->colorAttachment;
+    if (a->aspectMask & VK_IMAGE_ASPECT_DEPTH_BIT) ex->fb_dirty |= VK_EXEC_FB_DEPTH;
+    if (a->aspectMask & VK_IMAGE_ASPECT_STENCIL_BIT) ex->fb_dirty |= VK_EXEC_FB_STENCIL;
 }
 
 static void clear_color(VkExec *ex, const p_clear_color *c) {

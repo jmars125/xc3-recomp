@@ -105,9 +105,11 @@ typedef struct VkExec {
     VkImage fbl_img[9];                  // images in the feedback layout now
     VkImageAspectFlags fbl_aspect[9];
     int nfbl;
-    uint32_t fbl_mask;                   // attachments of the open pass in that layout: bit i colour i, bit 8 depth
+    uint32_t fbl_mask;                   // attachments of the open pass in that layout: bit i colour i
     uint32_t fb_dirty;                   // attachments of the open pass written by a draw or clear since the pass began
-                                         // or the last in-pass barrier
+                                         // or (colour) the last in-pass barrier: bit i colour i, and
+#define VK_EXEC_FB_DEPTH 0x100u
+#define VK_EXEC_FB_STENCIL 0x200u
     const void *fb_fs;                   // feedback_scan's memo: fragment shader, texture bind serial, pass serial
     uint32_t fb_serial, fb_pass, fb_sampled;
     uint32_t tex_serial, pass_serial;    // bumped by every texture or image bind and pass begin
