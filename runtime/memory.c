@@ -70,7 +70,7 @@ static int reserve_at(uint64_t at, uint64_t size, int watch) { return plat_mem_r
 #define FRZ_SHIFT 21
 #define FRZ_SIZE (1ull << FRZ_SHIFT)
 #define FRZ_HOLD_MS 5000u
-static volatile uint8_t frz[RT_ADDRESS_LIMIT >> FRZ_SHIFT];
+static volatile uint8_t frz[RT_ADDRESS_LIMIT >> FRZ_SHIFT];   // 1: frozen, 2: frozen and without a hole
 static uint32_t thaw_ms[RT_ADDRESS_LIMIT >> FRZ_SHIFT];   // frz_lock: GetTickCount of the last thaw request, 0 never
 static volatile int32_t nfrz;
 static PlatMutex frz_lock = PLAT_MUTEX_INIT;
@@ -89,7 +89,10 @@ static void thaw_locked(uint64_t r, int why) {
     // The read-only runs only: freeze_locked left reserved holes (heap pages given back) as they were. Every committed
     // page of a frozen region was read-write at the freeze, and mapping changes thaw before they run, so these are all
     // ours.
+    // A region without a hole needs no look at its pages: VirtualQuery walks all the equal pages after the address, up to
+    // 2 ms in a run of 512 MiB, and this runs in the first write's fault, often the render thread's.
     uint64_t a = r << FRZ_SHIFT, end = a + FRZ_SIZE, b;
+    if (frz[r] == 2 && plat_mem_protect(a, FRZ_SIZE, PLAT_PROT_RW)) a = end;
     for (; a < end; a = b)
         if (plat_mem_state(a, end, &b) == PLAT_PROT_READ && !plat_mem_protect(a, b - a, PLAT_PROT_RW))
             rt_fatal("memory: thawing %#llx+%#llx failed", (unsigned long long)a, (unsigned long long)(b - a));
@@ -112,7 +115,8 @@ void mem_thaw(uint64_t a, uint64_t n) {
 }
 
 // frz_lock held exclusively. Makes the committed pages of region r read-only when every one of them is read-write;
-// reserved holes (heap pages given back) stay as they are, and thaw_locked finds the read-only runs again.
+// reserved holes (heap pages given back) stay as they are, and thaw_locked finds the read-only runs again. Returns the
+// region's new frz: 2 when it is one run.
 static int freeze_locked(uint64_t r) {
     uint64_t a = r << FRZ_SHIFT, end = a + FRZ_SIZE, run[16][2];
     int n = 0;
@@ -128,18 +132,18 @@ static int freeze_locked(uint64_t r) {
             while (i--) plat_mem_protect(run[i][0], run[i][1] - run[i][0], PLAT_PROT_RW);
             return 0;
         }
-    return n > 0;
+    return n == 1 && run[0][1] - run[0][0] == FRZ_SIZE ? 2 : n > 0;
 }
 
 int mem_freeze(uint64_t a) {
     if ((a & (FRZ_SIZE - 1)) || !watched(a, FRZ_SIZE)) return 0;
     uint64_t r = a >> FRZ_SHIFT;
-    int ok = 0;
+    int ok = 0, how;
     plat_mutex_lock(&frz_lock);
     if (frz[r]) ok = 1;
     else if (thaw_ms[r] && (int32_t)((uint32_t)plat_now_ms() - thaw_ms[r]) < (int32_t)FRZ_HOLD_MS) ok = 0;   // |1 may be ahead
-    else if (freeze_locked(r)) {
-        __atomic_store_n(&frz[r], 1, __ATOMIC_RELEASE);
+    else if ((how = freeze_locked(r))) {
+        __atomic_store_n(&frz[r], (uint8_t)how, __ATOMIC_RELEASE);
         plat_inc32(&nfrz);
         plat_inc64(&frz_count[0]);
         ok = 1;
