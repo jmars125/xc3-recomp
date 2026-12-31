@@ -3,12 +3,10 @@
 //
 // The game draws the scene and its post effects at half the game resolution (960x544 at 1920x1080; with the patch set
 // "scene", resolution.c, at the render scale instead), tonemaps it, and brings it to the game resolution with a 2x2
-// temporal reconstruction of its own: five full-screen draws (fragment shaders 8a739994fe8f27fd, 3860d1fb663cc4c7,
-// c7ccb6fe83468b61, f1c308ed7843326d and 9a7f297f8b22180b, named by the FNV-1a hash of their SPIR-V as vk_dump.c prints
-// it) that read the tonemapped colour, the depth, the previous depth, the motion vector target and the previous output,
-// and write the output, which a copy (fragment shader de3f095d826afe46) then brings into the frame the interface is drawn
-// over. The camera alternates a quarter-pixel jitter each frame: the projection's [0][2] and [1][2] in the camera block
-// (c3 rows 3 and 4) are -+1/(2 w) and +-1/(2 h) of the render size w x h, and the first draw's block c4 holds the phase
+// temporal reconstruction of its own: five full-screen draws read the tonemapped colour, current and previous depth,
+// motion vectors and the previous output. A copy brings the result into the frame below the interface. The camera
+// alternates a quarter-pixel jitter each frame: the projection's [0][2] and [1][2] in the camera block (c3 rows 3 and
+// 4) are -+1/(2 w) and +-1/(2 h) of the render size w x h, and the first draw's block c4 holds the phase
 // at [2].z (0: -1/(2 w), +1/(2 h)), the render size at [0].xy and the output size at [1].xy.
 //
 // vk_exec_draw.c prepare_draw hands each fragment shader to vk_tup_role. The first draw's textures (slot 0 colour,
@@ -65,9 +63,14 @@ struct ffxCreateBackendVKDesc {
     PFN_vkGetDeviceProcAddr vkDeviceProcAddr;
 };
 
-static const uint64_t ROLE_HASH[VK_TUP_ROLES] = {0, 0x8a739994fe8f27fdull, 0x3860d1fb663cc4c7ull,
-                                                 0xc7ccb6fe83468b61ull, 0xf1c308ed7843326dull, 0x9a7f297f8b22180bull,
-                                                 0xde3f095d826afe46ull};
+static const uint64_t ROLE_CODE_ID[VK_TUP_ROLES] = {
+    [VK_TUP_FIRST] = 0x1b3f0a4acbe41dafull,
+    [VK_TUP_MID1]  = 0x97740d9ff9ef1beeull,
+    [VK_TUP_MID2]  = 0x350f7ce8bcca09a4ull,
+    [VK_TUP_MID3]  = 0xf894ca09b373d145ull,
+    [VK_TUP_LAST]  = 0xa0a5eaac2402030dull,
+    [VK_TUP_COPY]  = 0xfe8a8c9c42cf2d95ull,
+};
 
 typedef struct {
     VkImage image;
@@ -129,27 +132,25 @@ static int knob(const char *key) {   // test keys, unset by default
     return v && *v && strcmp(v, "0");
 }
 
-// Called for every draw's fragment shader: the hash is kept on the shader (gfx_shader_spirv_fnv), so a draw costs a
-// few compares. A 256-entry memo keyed by the shader pointer used to sit here; a town's few thousand fragment shaders
-// kept evicting each other, and most draws hashed their SPIR-V again.
+// Every draw compares its fragment shader's cached guest code identity with the reconstruction passes.
 int vk_tup_role(const GfxShader *fs) {
     if (!fs) return VK_TUP_NONE;
-    uint64_t h = gfx_shader_spirv_fnv(fs);
+    uint64_t id = gfx_shader_code_id(fs);
     int role = VK_TUP_NONE;
     for (int r = 1; r < VK_TUP_ROLES; r++)
-        if (h == ROLE_HASH[r]) role = r;
+        if (id == ROLE_CODE_ID[r]) role = r;
     // The title screen's copy (and some cutscenes'): another shader doing the same job, the reconstruction's output
     // halved into the frame (on the scaled path, into a target of the scene size).
-    if (h == 0xe98d22f95e30dbc6ull) role = VK_TUP_COPY;
+    if (id == 0x88ca3024caf214bcull) role = VK_TUP_COPY;
     static unsigned logged;
     if (role && !(logged & 1u << role)) {
         logged |= 1u << role;
-        if (role == VK_TUP_COPY && h == ROLE_HASH[VK_TUP_COPY])
-            rt_log("vk: temporal upscale: the game's copy of its reconstruction found (fragment shader %016llx)",
-                   (unsigned long long)h);
+        if (role == VK_TUP_COPY && id == ROLE_CODE_ID[VK_TUP_COPY])
+            rt_log("vk: temporal upscale: the game's copy of its reconstruction found (guest shader %016llx)",
+                   (unsigned long long)id);
         else
-            rt_log("vk: temporal upscale: the game's reconstruction draw %d found (fragment shader %016llx)", role,
-                   (unsigned long long)h);
+            rt_log("vk: temporal upscale: the game's reconstruction draw %d found (guest shader %016llx)", role,
+                   (unsigned long long)id);
     }
     return role;
 }

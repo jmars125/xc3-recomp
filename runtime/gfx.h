@@ -77,6 +77,9 @@ size_t gfx_shader_warm_list(GfxWarmEnt **out);              // malloc'd; recorde
 const GfxShader *gfx_shader_load_private(const uint8_t iid[32], int *owned);
 void gfx_shader_release_private(const GfxShader *s);
 const uint32_t *gfx_shader_spirv(const GfxShader *s, uint64_t *words);
+// Stable identity from the guest shader's stage, control, code and c1 constants.
+// The first eight bytes of the code hash in little-endian order. Zero before a guest lookup resolves the shader.
+uint64_t gfx_shader_code_id(const GfxShader *s);
 uint64_t gfx_shader_spirv_fnv(const GfxShader *s);        // FNV-1a of the SPIR-V bytes, computed once per shader
 uint64_t gfx_shader_failures(void);                         // failed translations; feeds GfxStats.shader_failures
 // Reflection: parsed once per shader from the translator's .res.json and the SPIR-V before it enters the cache.

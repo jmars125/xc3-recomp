@@ -87,6 +87,7 @@ struct GfxShader {
     uint32_t in_mask, out_mask;                            // user Locations of Input / Output variables
     GfxShaderIo in[32], out[32];
     uint32_t local[3];
+    uint64_t code_id;                                      // guest code identity, from the first resolved request
     volatile uint64_t spirv_fnv;                           // gfx_shader_spirv_fnv, 0 until first asked for
 };
 
@@ -1336,7 +1337,7 @@ static int req_init(Req *r, int stage, const uint8_t *control, const uint8_t *co
 static const GfxShader *translate(const Req *r, int stage, const uint8_t *control, const uint8_t *code,
                                   const GfxShaderAnswers *a);
 
-static void ans_note(const Req *r, int stage, const uint8_t *control, const uint8_t *code, const GfxShaderAnswers *a,
+static void note_resolved(const Req *r, int stage, const uint8_t *control, const uint8_t *code, const GfxShaderAnswers *a,
                      const GfxShader *s);
 static const GfxShader *get_async_one(Req r, int stage, const uint8_t *control, const uint8_t *code,
                                       const GfxShaderAnswers *a, int *pending);
@@ -1356,7 +1357,7 @@ const GfxShader *gfx_shader_get(int stage, const uint8_t *control, const uint8_t
     Req r;
     if (!req_init(&r, stage, control, code, code_size, c1, a)) return NULL;
     const GfxShader *s = get_one(&r, stage, control, code, a);
-    if (s) ans_note(&r, stage, control, code, a, s);
+    if (s) note_resolved(&r, stage, control, code, a, s);
     return s;
 }
 
@@ -1558,7 +1559,7 @@ const GfxShader *gfx_shader_get_async(int stage, const uint8_t *control, const u
     Req r;
     if (!req_init(&r, stage, control, code, code_size, NULL, a)) return NULL;
     const GfxShader *s = get_async_one(r, stage, control, code, a, pending);
-    if (s) ans_note(&r, stage, control, code, a, s);
+    if (s) note_resolved(&r, stage, control, code, a, s);
     return s;
 }
 
@@ -1790,9 +1791,11 @@ const uint32_t *gfx_shader_spirv(const GfxShader *s, uint64_t *words) {
     return s->spirv;
 }
 
-// FNV-1a over the SPIR-V bytes, computed on the first call and kept on the shader: vk_tup.c vk_tup_role asks it for
-// every draw's fragment shader, and hashing the words again per draw cost a fifth of the render thread in a town.
-// Racing first calls compute the same value.
+uint64_t gfx_shader_code_id(const GfxShader *s) {
+    return __atomic_load_n(&s->code_id, __ATOMIC_RELAXED);
+}
+
+// FNV-1a over translated SPIR-V, computed on the first call. Racing first calls compute the same value.
 uint64_t gfx_shader_spirv_fnv(const GfxShader *s) {
     uint64_t h = __atomic_load_n(&s->spirv_fnv, __ATOMIC_RELAXED);
     if (h) return h;
@@ -1983,10 +1986,13 @@ void gfx_shader_record_at(const char *keys_path) {
     plat_mutex_unlock(&RC.lock);
 }
 
-// A get resolved (r, a) to s: queue the record when its input id is new, and its program when new. Cost: a set
-// lookup under a lock per call; gets happen per (program, answers) change in vk_exec_draw's shader table, not per draw.
-static void ans_note(const Req *r, int stage, const uint8_t *control, const uint8_t *code, const GfxShaderAnswers *a,
+// Supply the same identity for every translated variant of the guest program. A shader loaded directly from the
+// pipeline cache can lack this information until a guest lookup resolves it. Concurrent requests for one cache
+// entry have the same code hash, since both provisional and final cache keys incorporate it.
+static void note_resolved(const Req *r, int stage, const uint8_t *control, const uint8_t *code, const GfxShaderAnswers *a,
                      const GfxShader *s) {
+    if (!gfx_shader_code_id(s))
+        __atomic_store_n(&((GfxShader *)s)->code_id, hash8(r->code_hash), __ATOMIC_RELAXED);
     if (!RC.on) return;
     uint32_t st = (uint32_t)stage;
     plat_mutex_lock(&RC.lock);
