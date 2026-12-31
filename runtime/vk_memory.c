@@ -357,9 +357,10 @@ int vk_pool_map_virtual(pool_t *v, int n, const void *requests) {
 
 // Per-thread copies of resolved import and physical pools that overlap no other index entry (so pidx_find picks them for
 // any range inside), valid while pool_gen is unchanged: the replay resolves a few dozen pools thousands of times per
-// frame (16 vertex streams and every buffer binding of each draw). Direct-mapped by the 4 KiB page of the address, so
-// a hit is one compare however many pools a frame touches. XC3_RESOLVE_CHECK=1 compares every hit with the locked
-// lookup and stops on a difference.
+// frame (16 vertex streams and every buffer binding of each draw). In one of four neighbouring slots by the 4 KiB page of
+// the address, so a hit is a few compares however many pools a frame touches (with one slot per page 950 of a valley
+// frame's 5800 lookups found another pool there). XC3_RESOLVE_CHECK=1 compares every hit with the locked lookup and stops
+// on a difference.
 static int rec_class(const PoolRec *r) {
     if (r->kind != POOL_IMPORT) return VK_MCLS_DEVICE;
     return r->flags & NVN_MEMORY_POOL_FLAGS_CPU_NO_ACCESS ? VK_MCLS_HOST_NOACC
@@ -370,7 +371,16 @@ typedef struct { uint64_t gen, lo, hi, base, end; VkBuffer buf; VmaAllocation al
 #define RHIT_SLOTS 512
 static _Thread_local ResolveHit rhit[RHIT_SLOTS];
 
-static ResolveHit *rhit_slot(uint64_t addr) { return &rhit[(addr >> 12 ^ addr >> 21) & (RHIT_SLOTS - 1)]; }
+static ResolveHit *rhit_slot(uint64_t addr, uint32_t k) { return &rhit[((addr >> 12 ^ addr >> 21) + k) & (RHIT_SLOTS - 1)]; }
+
+static const ResolveHit *rhit_find(uint64_t gen, uint64_t addr, uint64_t end) {   // the pool of [addr, end), or NULL
+    for (uint32_t k = 0; k < 4; k++) {
+        const ResolveHit *h = rhit_slot(addr, k);
+        if (h->gen != gen) break;   // empty or out of date: this page's next pool goes here (resolve_locked)
+        if (addr >= h->lo && end <= h->hi) return h;
+    }
+    return NULL;
+}
 
 static int resolve_check_on(void) {
     static int on = -1;
@@ -386,8 +396,8 @@ static int resolve_locked(uint64_t addr, uint64_t size, VkMemSpan *out);
 int vk_mem_resolve(uint64_t addr, uint64_t size, VkMemSpan *out) {
     memset(out, 0, sizeof *out);
     uint64_t g = __atomic_load_n(&pool_gen, __ATOMIC_ACQUIRE), end = addr + size;
-    const ResolveHit *h = rhit_slot(addr);
-    if (end >= addr && h->gen == g && addr >= h->lo && end <= h->hi) {
+    const ResolveHit *h = end >= addr ? rhit_find(g, addr, end) : NULL;
+    if (h) {
         out->buffer = h->buf;
         out->offset = addr - h->base;
         out->avail = h->end - addr;
@@ -406,7 +416,7 @@ int vk_mem_resolve(uint64_t addr, uint64_t size, VkMemSpan *out) {
     return resolve_locked(addr, size, out);
 }
 
-// The pool index lookup under the lock; a non-overlapped import or physical pool goes into the address's cache slot.
+// The pool index lookup under the lock; a non-overlapped import or physical pool goes into one of the address's cache slots.
 static int resolve_locked(uint64_t addr, uint64_t size, VkMemSpan *out) {
     memset(out, 0, sizeof *out);
     plat_mutex_lock_shared(&pool_lock);
@@ -416,8 +426,12 @@ static int resolve_locked(uint64_t addr, uint64_t size, VkMemSpan *out) {
     if (r && (r->kind == POOL_IMPORT ? r->buf != VK_NULL_HANDLE : r->kind == POOL_PHYS)) {
         int i = (int)(e - pool_index.e);
         if ((i == 0 || pool_index.maxhi[i - 1] <= e->lo) && (i + 1 == pool_index.n || pool_index.e[i + 1].lo >= e->hi)) {
-            ResolveHit *h = rhit_slot(addr);
-            h->gen = __atomic_load_n(&pool_gen, __ATOMIC_RELAXED);   // stable: changed only under the exclusive lock
+            static _Thread_local uint32_t turn;
+            uint64_t gen = __atomic_load_n(&pool_gen, __ATOMIC_RELAXED);   // stable: changed only under the exclusive lock
+            uint32_t k = 0;
+            while (k < 4 && rhit_slot(addr, k)->gen == gen && rhit_slot(addr, k)->lo != e->lo) k++;
+            ResolveHit *h = rhit_slot(addr, k < 4 ? k : turn++ % 4);   // all taken: each in turn
+            h->gen = gen;
             h->lo = e->lo, h->hi = e->hi, h->buf = r->buf, h->cls = rec_class(r);
             if (r->kind == POOL_IMPORT) h->base = r->import_lo, h->end = r->import_hi, h->alloc = NULL, h->pool = r;
             else h->base = r->lo, h->end = r->lo + r->size, h->alloc = r->alloc, h->pool = NULL;

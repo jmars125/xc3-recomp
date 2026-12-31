@@ -649,13 +649,17 @@ static int find_stage_scan(const prog_t *p, int nvn_stage, const uint8_t **ctl, 
 
 // Which shader of a program serves each NVN stage, and its code length, per program serial (new at every
 // nvnProgramSetShaders): the scan reads two words of every stage's control block, cold guest cache lines, and runs
-// several times a draw. Direct-mapped; a collision only scans again.
-#define STAGEM_N 512
+// several times a draw. In one of four neighbouring slots: a valley frame looks up 5500, and with one slot each in a
+// table of 512 it scanned again for 500 of them.
+#define STAGEM_N 4096
 static struct { uint64_t serial; int8_t idx[6]; uint32_t len[6]; } stagem[STAGEM_N];
 
 static int find_stage(const prog_t *p, int nvn_stage, const uint8_t **ctl, const uint8_t **code, uint32_t *len) {
     if (!p->serial || (unsigned)nvn_stage >= 6) return find_stage_scan(p, nvn_stage, ctl, code, len);
-    typeof(stagem[0]) *m = &stagem[p->serial * 0x9E3779B97F4A7C15ull >> 55];
+    static unsigned turn;
+    uint32_t h = (uint32_t)(p->serial * 0x9E3779B97F4A7C15ull >> 52), k = 0;
+    while (k < 4 && stagem[(h + k) % STAGEM_N].serial != p->serial && stagem[(h + k) % STAGEM_N].serial) k++;
+    typeof(stagem[0]) *m = &stagem[(h + (k < 4 ? k : turn++ % 4)) % STAGEM_N];   // all taken: each in turn
     if (m->serial != p->serial) {
         m->serial = p->serial;
         memset(m->idx, -1, sizeof m->idx);
@@ -697,20 +701,24 @@ static int shader_memo_on(void);
 
 // The slots of (program, stage) whose types its translation reads (gfx_shader_slot_mask), learned from its first
 // shader; ~0u while unknown. The types of other slots select the same shader, so answers_for leaves them zero instead
-// of looking up all 64 handles. Direct-mapped by serial and stage; a collision only relearns.
+// of looking up all 64 handles. In one of four neighbouring slots by serial and stage.
 #define SLOTM_N 4096
 static struct { uint64_t serial; int st; uint32_t m; } slotm[SLOTM_N];
 
-static uint32_t slotm_idx(uint64_t serial, int st) { return (uint32_t)((serial * 8 + (uint64_t)st) * 0x9E3779B97F4A7C15ull >> 52); }
-
-static uint32_t slot_mask_of(uint64_t serial, int st) {
-    const typeof(slotm[0]) *e = &slotm[slotm_idx(serial, st)];
-    return serial && e->serial == serial && e->st == st ? e->m : ~0u;
-}
-
-static void slot_mask_learn(uint64_t serial, int st, const GfxShader *s) {
-    if (!serial || slot_mask_of(serial, st) != ~0u) return;
-    slotm[slotm_idx(serial, st)] = (typeof(slotm[0])){serial, st, gfx_shader_slot_mask(s)};
+// The entry of (program, stage), or NULL. learn: a shader of it, whose slots are entered when there is none.
+static const typeof(slotm[0]) *slot_mask_of(uint64_t serial, int st, const GfxShader *learn) {
+    static unsigned turn;
+    uint32_t h = (uint32_t)((serial * 8 + (uint64_t)st) * 0x9E3779B97F4A7C15ull >> 52), k = 0;
+    if (!serial) return NULL;
+    for (; k < 4; k++) {
+        const typeof(slotm[0]) *e = &slotm[(h + k) % SLOTM_N];
+        if (e->serial == serial && e->st == st) return e;
+        if (!e->serial) break;
+    }
+    if (!learn) return NULL;
+    typeof(slotm[0]) *m = &slotm[(h + (k < 4 ? k : turn++ % 4)) % SLOTM_N];   // all taken: each in turn
+    *m = (typeof(*m)){serial, st, gfx_shader_slot_mask(learn)};
+    return m;
 }
 
 static uint8_t type_of_handle(uint64_t h) {   // texture lock held
@@ -767,7 +775,8 @@ static const GfxShader *shader_for(VkExec *ex, int st, int *present, int *pendin
     *present = 1;
     GfxShaderAnswers a;
     uint64_t serial = p->serial;
-    answers_for(ex, st, ctl, slot_mask_of(serial, st), &a);
+    const typeof(slotm[0]) *mask = slot_mask_of(serial, st, NULL);
+    answers_for(ex, st, ctl, mask ? mask->m : ~0u, &a);
     ShaderEnt *set = NULL;
     if (serial) {
         uint64_t h = (serial * 0x9E3779B97F4A7C15ull ^ (uint64_t)st) ^ nvn_hm_hash(&a, sizeof a);   // a is zero-padded
@@ -780,6 +789,7 @@ static const GfxShader *shader_for(VkExec *ex, int st, int *present, int *pendin
                 memmove(&set[1], &set[0], w * sizeof *set);
                 set[0] = hit;
             }
+            if (!mask) slot_mask_of(serial, st, set[0].s);   // its entry gave way to another program's
             return set[0].s;
         }
     }
@@ -788,7 +798,7 @@ static const GfxShader *shader_for(VkExec *ex, int st, int *present, int *pendin
                        : pending && vk_pipeline_async_on() ? gfx_shader_get_async(gfx, ctl, code, len, &a, pending)
                                                            : gfx_shader_get(gfx, ctl, code, len, NULL, &a);
     if (pending && *pending) return NULL;
-    if (s) slot_mask_learn(serial, st, s);
+    if (s && !mask) slot_mask_of(serial, st, s);
     if (!s) warn_once(W_SHADER, "a stage %d shader of program %llu failed to translate: draws with it are skipped", st,
                       (unsigned long long)serial);
     else if (set) {   // in front, the least recently used way drops out
