@@ -107,6 +107,7 @@ static struct {
     volatile uint32_t disp_w, disp_h, disp_fmt;   // the swapchain the present thread presents to
     PlatMutex lock;                 // ctx: created and used by the replay, configured by the present thread
     volatile uint64_t prepared[RING];   // id + 1 when the frame's inputs were recorded
+    volatile uint64_t reset[RING];      // id + 1 when the frame is a camera cut / history reset
     int fsr_on;                     // generation on at the last present
     int fsr_failed;
     uint32_t render_w, render_h;    // the inputs' size (the newest)
@@ -360,8 +361,10 @@ void vk_fg_inputs(VkCommandBuffer cb, const VkSlImage *depth, const VkSlImage *m
         p.depth = ffx_res(depth, FFX_API_SURFACE_FORMAT_R32_FLOAT);
         p.motionVectors = ffx_res(motion, FFX_API_SURFACE_FORMAT_R16G16_FLOAT);
         ffxReturnCode_t rc = F.dispatch(&F.ctx, &p.header);
-        if (rc == FFX_API_RETURN_OK) __atomic_store_n(&F.prepared[id % RING], id + 1, __ATOMIC_RELEASE);
-        else {
+        if (rc == FFX_API_RETURN_OK) {
+            __atomic_store_n(&F.reset[id % RING], reset ? id + 1 : 0, __ATOMIC_RELEASE);
+            __atomic_store_n(&F.prepared[id % RING], id + 1, __ATOMIC_RELEASE);
+        } else {
             static int logged;
             if (!logged++) rt_log("frame generation: FSR 3 prepare failed (%u)", rc);
         }
@@ -373,6 +376,8 @@ static int prepared(uint64_t id) { return __atomic_load_n(&F.prepared[id % RING]
 
 // The swapchain calls this from its present to generate the frame: the context's own dispatch.
 static ffxReturnCode_t fsr_generate(ffxDispatchDescFrameGeneration *params, void *user) {
+    if (__atomic_load_n(&F.reset[params->frameID % RING], __ATOMIC_ACQUIRE) == params->frameID + 1)
+        params->reset = true;
     return F.dispatch((ffxContext *)user, &params->header);
 }
 

@@ -109,6 +109,7 @@ static struct {
     VkImageView src_view[SLOTS][3];     // the game images' views each slot's last frame read
     unsigned slot;
     uint64_t last_ns;
+    uint64_t last_fid;
     uint64_t frames;
 } T;
 
@@ -459,6 +460,8 @@ int vk_tup_record(VkCommandBuffer cb, const VkTupFrame *f) {
         return 0;
     if (mode == VK_TUP_FSR3 && !ensure_ffx(c)) return 0;
     if (mode != T.mode) T.reset = 1, T.mode = mode;   // the other upscaler's history is not this one's
+    uint64_t fid = vk_fg_frame();
+    if (T.frames && fid != T.last_fid + 1) T.reset = 1;
     unsigned s = T.slot++ % SLOTS;
     for (int k = 0; k < 3; k++)
         if (T.src_view[s][k]) vkDestroyImageView(c->device, T.src_view[s][k], NULL), T.src_view[s][k] = VK_NULL_HANDLE;
@@ -588,7 +591,8 @@ int vk_tup_record(VkCommandBuffer cb, const VkTupFrame *f) {
     }
     // later passes that write the game's inputs wait for the input pass
     barrier(cb, f->color.image, VK_IMAGE_ASPECT_COLOR_BIT, G, G, CS, 0, ALL, 0);
-    if (vk_fg_mode() != VK_FG_OFF || vk_hdr_active()) hudless_keep(c, cb, vk_fg_frame(), ow, oh);
+    if (vk_fg_mode() != VK_FG_OFF || vk_hdr_active()) hudless_keep(c, cb, fid, ow, oh);
+    T.last_fid = fid;
     T.frames++;
     if (T.logged_mode != mode) {
         T.logged_mode = mode;
