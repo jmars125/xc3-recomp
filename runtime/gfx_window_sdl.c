@@ -64,12 +64,17 @@ double gfx_window_sdl_density(void) { return __atomic_load_n(&g_density_milli, _
 
 SDL_Window *gfx_window_sdl(void) { return g_win; }
 
-// ---- settings: size and fullscreen
+// ---- settings: size, monitor and fullscreen
 static char g_applied_size[32];
+static int g_applied_mon = -1;
 static int g_applied_fs;
+
+static void density_update(void);
+static void refresh_rate_update(void);
 
 static void note_applied(void) {
     snprintf(g_applied_size, sizeof g_applied_size, "%s", cfg_value("XC3_WINDOW_SIZE"));
+    g_applied_mon = gfx_cfg_monitor();
     g_applied_fs = gfx_cfg_fullscreen();
 }
 
@@ -89,11 +94,43 @@ static void set_fullscreen(int on) {
     input_cursor_suspend(0);
 }
 
-// Window thread: the window takes the size and fullscreen state of the settings when they changed. A window resized by
-// hand keeps its size when another setting changes.
+static SDL_DisplayID display_by_index(int idx) {
+    if (idx < 0) return 0;
+    int count = 0;
+    SDL_DisplayID *ids = SDL_GetDisplays(&count);
+    if (!ids) rt_log("gfx: SDL_GetDisplays failed (%s)", SDL_GetError());
+    SDL_DisplayID id = (ids && idx < count) ? ids[idx] : 0;
+    SDL_free(ids);
+    return id;
+}
+
+static void move_to_display(SDL_DisplayID id) {
+    if (!id || !g_win) return;
+    int pos = (int)SDL_WINDOWPOS_CENTERED_DISPLAY(id);
+    if (is_fullscreen()) {
+        input_cursor_suspend(1);
+        SDL_SetWindowFullscreen(g_win, false);
+        SDL_SyncWindow(g_win);
+        if (!SDL_SetWindowPosition(g_win, pos, pos)) rt_log("gfx: cannot move window to display (%s)", SDL_GetError());
+        SDL_SyncWindow(g_win);
+        SDL_SetWindowFullscreen(g_win, true);
+        SDL_SyncWindow(g_win);
+        input_cursor_suspend(0);
+    } else {
+        if (!SDL_SetWindowPosition(g_win, pos, pos)) rt_log("gfx: cannot move window to display (%s)", SDL_GetError());
+        SDL_SyncWindow(g_win);
+    }
+    density_update();
+    refresh_rate_update();
+    gfx_window_mark_dirty();
+}
+
+// Window thread: the window takes the size, monitor and fullscreen state of the settings when they changed. A window
+// resized or moved by hand keeps its place when another setting changes.
 static void apply_settings(void) {
-    int size_changed = strcmp(cfg_value("XC3_WINDOW_SIZE"), g_applied_size) != 0, fs = gfx_cfg_fullscreen();
-    int fs_changed = fs != g_applied_fs;
+    int size_changed = strcmp(cfg_value("XC3_WINDOW_SIZE"), g_applied_size) != 0;
+    int mon = gfx_cfg_monitor(), mon_changed = mon != g_applied_mon;
+    int fs = gfx_cfg_fullscreen(), fs_changed = fs != g_applied_fs;
     note_applied();
     if (size_changed) {
         int w, h;
@@ -101,6 +138,11 @@ static void apply_settings(void) {
         if (is_fullscreen()) SDL_SetWindowFullscreen(g_win, false);
         set_pixel_size(w, h);
         if (is_fullscreen() || (fs && !fs_changed)) SDL_SetWindowFullscreen(g_win, true);
+    }
+    if (mon_changed && mon >= 0) {
+        SDL_DisplayID id = display_by_index(mon);
+        if (id) move_to_display(id);
+        else rt_log("gfx: monitor %d is unavailable", mon);
     }
     if (fs_changed && fs != is_fullscreen()) set_fullscreen(fs);
 }
@@ -129,6 +171,38 @@ int gfx_window_monitor_size(int *w, int *h) {
     *w = (int)(m->w * m->pixel_density + 0.5f);
     *h = (int)(m->h * m->pixel_density + 0.5f);
     return 1;
+}
+
+typedef struct { GfxMonitorInfo *out; int max, count; } MonReq;
+
+static void list_displays_on_window(void *arg) {
+    MonReq *r = arg;
+    int count = 0;
+    SDL_DisplayID *ids = SDL_GetDisplays(&count);
+    if (!ids) {
+        rt_log("gfx: SDL_GetDisplays failed (%s)", SDL_GetError());
+        r->count = 0;
+        return;
+    }
+    SDL_DisplayID primary = SDL_GetPrimaryDisplay();
+    int n = count < r->max ? count : r->max;
+    for (int i = 0; i < n; i++) {
+        const char *name = SDL_GetDisplayName(ids[i]);
+        const SDL_DisplayMode *m = SDL_GetCurrentDisplayMode(ids[i]);
+        snprintf(r->out[i].name, sizeof r->out[i].name, "%s", (name && *name) ? name : "Display");
+        r->out[i].width = m ? (int)(m->w * m->pixel_density + 0.5f) : 0;
+        r->out[i].height = m ? (int)(m->h * m->pixel_density + 0.5f) : 0;
+        r->out[i].primary = ids[i] == primary;
+    }
+    SDL_free(ids);
+    r->count = n;
+}
+
+int gfx_window_monitors(GfxMonitorInfo *out, int max) {
+    if (!out || max <= 0 || !g_win) return 0;
+    MonReq r = {out, max, 0};
+    run_on_window(list_displays_on_window, &r);
+    return r.count;
 }
 
 static void density_update(void) {
@@ -252,6 +326,11 @@ static void open_window(void *arg) {
         rt_log("gfx: SDL_CreateWindow failed (%s)", SDL_GetError());
         return;
     }
+    SDL_DisplayID mon = display_by_index(gfx_cfg_monitor());
+    if (mon) {
+        int pos = (int)SDL_WINDOWPOS_CENTERED_DISPLAY(mon);
+        if (!SDL_SetWindowPosition(g_win, pos, pos)) rt_log("gfx: cannot move window to display (%s)", SDL_GetError());
+    } else if (gfx_cfg_monitor() >= 0) rt_log("gfx: monitor %d is unavailable", gfx_cfg_monitor());
     set_pixel_size(w, h);   // w x h were window units; the setting is in pixels
     density_update();
     note_applied();
@@ -329,4 +408,28 @@ int wsys_probe_click(int where) {
     e.button.type = SDL_EVENT_MOUSE_BUTTON_UP, e.button.down = false;
     run_on_window(probe_event, &e);
     return 1;
+}
+
+static void probe_apply_settings(void *arg) {
+    (void)arg;
+    apply_settings();
+    SDL_SyncWindow(g_win);
+}
+
+void wsys_probe_apply_settings(void) { run_on_window(probe_apply_settings, NULL); }
+
+static void probe_monitor(void *arg) {
+    int *index = arg, count = 0;
+    SDL_DisplayID current = SDL_GetDisplayForWindow(g_win);
+    SDL_DisplayID *ids = SDL_GetDisplays(&count);
+    *index = -1;
+    for (int i = 0; ids && i < count; i++)
+        if (ids[i] == current) { *index = i; break; }
+    SDL_free(ids);
+}
+
+int wsys_probe_monitor(void) {
+    int index;
+    run_on_window(probe_monitor, &index);
+    return index;
 }

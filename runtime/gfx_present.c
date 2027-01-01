@@ -67,9 +67,23 @@ void gfx_window_closed(void) {
     plat_exit(0);
 }
 
-// XC3_FULLSCREEN=1: borderless window over the monitor. XC3_WINDOW_SIZE=<w>x<h>: client area of the window (the
-// swapchain follows the window; the game image is scaled to it).
+// XC3_FULLSCREEN=1: borderless window over the monitor. XC3_MONITOR=<n>: 0-based monitor index (unset: automatic).
+// XC3_WINDOW_SIZE=<w>x<h>: client area of the window (the swapchain follows the window; the game image is scaled to it).
 int gfx_cfg_fullscreen(void) { return cfg_bool("XC3_FULLSCREEN"); }
+
+int gfx_cfg_monitor(void) {
+    const char *s = cfg_get("XC3_MONITOR");
+    if (!s || !*s) return -1;
+    char *end = NULL;
+    long v = strtol(s, &end, 10);
+    if (end == s || *end || v < 0 || v >= GFX_MAX_MONITORS) {
+        static const char *last_bad;
+        if (__atomic_exchange_n(&last_bad, s, __ATOMIC_RELAXED) != s)
+            rt_log("gfx: invalid XC3_MONITOR '%s'; using automatic", s);
+        return -1;
+    }
+    return (int)v;
+}
 
 void gfx_cfg_window_size(int *w, int *h) {
     int x = 0, y = 0;

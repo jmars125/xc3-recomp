@@ -110,9 +110,12 @@
 # device_profile = auto
 # Presentation mode: mailbox (default when the driver offers it, vsync otherwise), fifo (vsync) or immediate.
 # vk_present = mailbox
-# Window client area in pixels (640x360 to 7680x4320), and borderless fullscreen. F11 switches fullscreen and saves it
-# here. Changes while the game runs take effect at once.
+# Window client area in pixels (640x360 to 7680x4320), monitor index (0 = first, unset = automatic), and borderless
+# fullscreen. The menu numbers monitors from 1, but this index starts at 0; display order may change when monitors
+# are connected, disconnected or rearranged. Some desktop systems do not permit applications to position windows.
+# F11 switches fullscreen and saves it here. Changes while the game runs take effect at once.
 # window_size = 1920x1080
+# monitor =
 # fullscreen = 0
 # Variable refresh rate (G-SYNC, FreeSync, HDMI VRR): 1 presents each frame as it is ready, with vsync above the
 # monitor's range (immediate under DLSS Frame Generation, which brings its own pacing), in place of the presentation

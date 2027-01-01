@@ -5,6 +5,7 @@
 #include <stdio.h>
 #include <string.h>
 
+#include "cfg.h"
 #include "gfx.h"
 #include "gfx_wsys.h"
 #include "input.h"
@@ -187,6 +188,41 @@ int probe_window(void) {
     }
     printf("probe-window: resized to %dx%d, presents still exact\n", w, h);
     vk_present_capture(0);
+
+    GfxMonitorInfo monitors[GFX_MAX_MONITORS];
+    int count = gfx_window_monitors(monitors, GFX_MAX_MONITORS);
+    if (count < 2 || cfg_from_env("XC3_MONITOR") || cfg_from_env("XC3_FULLSCREEN")) {
+        printf("probe-window: monitor switching skipped (needs two displays and no environment override)\n");
+    } else {
+        const char *old_mon = cfg_get("XC3_MONITOR"), *old_fs = cfg_get("XC3_FULLSCREEN");
+        cfg_set("XC3_FULLSCREEN", "0");
+        wsys_probe_apply_settings();
+        for (int i = 0; i < count; i++) {
+            char index[8];
+            snprintf(index, sizeof index, "%d", i);
+            cfg_set("XC3_MONITOR", index);
+            wsys_probe_apply_settings();
+            if (wsys_probe_monitor() != i) return fail("windowed monitor switch");
+        }
+        cfg_set("XC3_MONITOR", "0");
+        wsys_probe_apply_settings();
+        cfg_set("XC3_FULLSCREEN", "1");
+        wsys_probe_apply_settings();
+        char last[8];
+        snprintf(last, sizeof last, "%d", count - 1);
+        cfg_set("XC3_MONITOR", last);
+        wsys_probe_apply_settings();
+        if (wsys_probe_monitor() != count - 1) return fail("fullscreen monitor switch");
+        cfg_set("XC3_FULLSCREEN", "0");
+        wsys_probe_apply_settings();
+        if (wsys_probe_monitor() != count - 1) return fail("monitor after leaving fullscreen");
+        if (old_mon) cfg_set("XC3_MONITOR", old_mon);
+        else { const char *key = "MONITOR"; cfg_reset(&key, 1); }
+        if (old_fs) cfg_set("XC3_FULLSCREEN", old_fs);
+        else { const char *key = "FULLSCREEN"; cfg_reset(&key, 1); }
+        wsys_probe_apply_settings();
+        printf("probe-window: windowed and fullscreen monitor switches passed (%d displays)\n", count);
+    }
 
     // Vsync: count ticks between two tick edges about 5 s apart.
     static volatile int32_t ticks;

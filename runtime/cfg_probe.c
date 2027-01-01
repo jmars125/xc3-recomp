@@ -5,6 +5,7 @@
 #include <string.h>
 
 #include "cfg.h"
+#include "gfx_wsys.h"
 #include "host.h"
 #include "input.h"
 #include "input_map.h"
@@ -141,6 +142,23 @@ int probe_cfg(void) {
     CHECK(m && EQ(m->def, "130") && EQ(m->values, "0..300"), "meta: rumble strength 130 in 0..300");
     m = cfg_meta("PERF_OVERLAY");
     CHECK(m && EQ(m->def, "off") && EQ(m->values, "off|fps|full") && m->live, "meta: perf_overlay is live, off by default");
+    plat_setenv("XC3_MONITOR", NULL);
+    CHECK(gfx_cfg_monitor() == -1, "monitor: unset is automatic");
+    cfg_set("XC3_MONITOR", "0");
+    CHECK(gfx_cfg_monitor() == 0, "monitor: zero is a valid index");
+    cfg_set("XC3_MONITOR", "15");
+    CHECK(gfx_cfg_monitor() == 15, "monitor: last supported index");
+    cfg_set("XC3_MONITOR", "-1");
+    CHECK(gfx_cfg_monitor() == -1, "monitor: negative index is invalid");
+    cfg_set("XC3_MONITOR", "16");
+    CHECK(gfx_cfg_monitor() == -1, "monitor: out-of-range index is invalid");
+    cfg_set("XC3_MONITOR", "1x");
+    CHECK(gfx_cfg_monitor() == -1, "monitor: trailing text is invalid");
+    cfg_set("XC3_MONITOR", "1");
+    CHECK(cfg_save_to(path) && cfg_load(path) && gfx_cfg_monitor() == 1, "monitor: saved choice reads back");
+    static const char *const monitor[] = {"MONITOR"};
+    CHECK(cfg_reset(monitor, 1) == 1 && cfg_save_to(path) && cfg_load(path) && gfx_cfg_monitor() == -1,
+          "monitor: resetting removes the saved choice");
     CHECK(cfg_meta("BIND_A") == NULL && cfg_meta("FPS_COUNTER") == NULL && cfg_meta("NO_SUCH") == NULL,
           "meta: keys the menu does not show are NULL");
 

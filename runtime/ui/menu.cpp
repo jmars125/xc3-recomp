@@ -432,6 +432,30 @@ static void row_sizes(const char *key, UiTextId label, UiTextId desc, const int 
     opt_choice_list(key, label, pv, pn, n, desc);
 }
 
+static GfxMonitorInfo g_monitors[GFX_MAX_MONITORS];
+static int g_mon_n = -1;   // -1: not listed yet
+
+static void list_monitors(void) { g_mon_n = gfx_window_monitors(g_monitors, GFX_MAX_MONITORS); }
+
+static void row_monitor(void) {
+    if (g_mon_n < 0) list_monitors();
+    const char *vals[GFX_MAX_MONITORS + 1], *names[GFX_MAX_MONITORS + 1];
+    char idx[GFX_MAX_MONITORS][4], label[GFX_MAX_MONITORS][128];
+    vals[0] = "";
+    names[0] = menu_text(UI_MENU_AUTO);
+    for (int i = 0; i < g_mon_n; i++) {
+        snprintf(idx[i], sizeof idx[i], "%d", i);
+        if (g_monitors[i].width > 0 && g_monitors[i].height > 0)
+            snprintf(label[i], sizeof label[i], "%d: %s (%d × %d)", i + 1, g_monitors[i].name, g_monitors[i].width,
+                     g_monitors[i].height);
+        else
+            snprintf(label[i], sizeof label[i], "%d: %s", i + 1, g_monitors[i].name);
+        vals[i + 1] = idx[i];
+        names[i + 1] = label[i];
+    }
+    opt_choice_list("XC3_MONITOR", UI_MENU_MONITOR, vals, names, g_mon_n + 1, UI_MENU_MONITOR_DESC);
+}
+
 static void row_window_size(void) {
     row_sizes("XC3_WINDOW_SIZE", UI_MENU_WINDOW_SIZE, UI_MENU_WINDOW_SIZE_DESC, kWindowSizes,
               sizeof kWindowSizes / sizeof *kWindowSizes, true);
@@ -582,6 +606,7 @@ static const char *upscaler_note(void) {
 static void tab_screen(float scale) {
     opt_begin("##screen", scale);
     opt_toggle("XC3_FULLSCREEN", UI_MENU_FULLSCREEN, UI_MENU_FULLSCREEN_DESC);
+    row_monitor();
     row_window_size();
     opt_toggle("XC3_VRR", UI_MENU_VRR, UI_MENU_VRR_DESC);
     static const UiTextId present[] = {UI_MENU_PRESENT_MAILBOX, UI_MENU_PRESENT_VSYNC, UI_MENU_PRESENT_IMMEDIATE};
@@ -1198,6 +1223,7 @@ extern "C" int menu_overlay_frame(uint64_t frame, const MenuTarget *t, const cha
     ImGuiIO &io = ImGui::GetIO();
     int reset = g_reset.exchange(0);
     if (reset) {
+        if (open) list_monitors();
         io.ClearInputKeys();
         io.ClearInputMouse();
         g_last_ns = 0;

@@ -37,6 +37,7 @@ static const char *const text_en[UI_TEXT_COUNT] = {
     [UI_MENU_VERSION] = "XC3 Recomp %s, game %s",
 
     [UI_MENU_FULLSCREEN] = "Fullscreen", [UI_MENU_FULLSCREEN_DESC] = "Fills the screen with the game; F11 toggles it.",
+    [UI_MENU_MONITOR] = "Monitor", [UI_MENU_MONITOR_DESC] = "Which monitor the game window opens and runs on.",
     [UI_MENU_VRR] = "Variable refresh rate",
     [UI_MENU_VRR_DESC] = "For G-SYNC and FreeSync monitors: each frame shows as soon as it is ready, with the frame rate "
                          "held a little under the refresh rate so it stays in the monitor's range. Replaces the "
@@ -341,6 +342,7 @@ static const char *const text_pt_br[UI_TEXT_COUNT] = {
     [UI_MENU_VERSION] = "XC3 Recomp %s, jogo %s",
 
     [UI_MENU_FULLSCREEN] = "Tela cheia", [UI_MENU_FULLSCREEN_DESC] = "O jogo ocupa a tela inteira; F11 alterna.",
+    [UI_MENU_MONITOR] = "Monitor", [UI_MENU_MONITOR_DESC] = "Em qual monitor a janela do jogo abre e é exibida.",
     [UI_MENU_VRR] = "Taxa de atualização variável",
     [UI_MENU_VRR_DESC] = "Para monitores G-SYNC e FreeSync: cada quadro aparece assim que fica pronto, com a taxa de "
                          "quadros um pouco abaixo da taxa de atualização para ficar dentro da faixa do monitor. "
@@ -670,6 +672,7 @@ static const char *const text_ru[UI_TEXT_COUNT] = {
     [UI_MENU_VERSION] = "XC3 Recomp %s, игра %s",
 
     [UI_MENU_FULLSCREEN] = "Полный экран", [UI_MENU_FULLSCREEN_DESC] = "Игра на весь экран; F11 переключает режим.",
+    [UI_MENU_MONITOR] = "Монитор", [UI_MENU_MONITOR_DESC] = "Монитор, на котором открывается и отображается окно игры.",
     [UI_MENU_VRR] = "Переменная частота обновления",
     [UI_MENU_VRR_DESC] = "Для мониторов G-SYNC и FreeSync: каждый кадр выводится, как только готов, а частота кадров "
                          "держится чуть ниже частоты обновления, чтобы оставаться в диапазоне монитора. Заменяет "

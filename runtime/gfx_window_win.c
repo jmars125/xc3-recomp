@@ -52,7 +52,153 @@ static WINDOWPLACEMENT g_saved_place = {sizeof g_saved_place};   // the window b
 static int is_fullscreen(HWND h) { return !(GetWindowLongW(h, GWL_STYLE) & WS_OVERLAPPEDWINDOW); }
 
 #define cfg_fullscreen gfx_cfg_fullscreen
+#define cfg_monitor gfx_cfg_monitor
 #define cfg_window_size gfx_cfg_window_size
+
+static void refresh_rate_update(HWND h, int force);
+
+// ---- monitors: enumerated in deterministic order (primary first, then left to right, top to bottom) so XC3_MONITOR
+// indices stay consistent between menu listing and window placement.
+typedef struct {
+    HMONITOR mon;
+    MONITORINFOEXW mi;
+} WinMon;
+
+typedef struct {
+    WinMon items[GFX_MAX_MONITORS];
+    int count;
+} WinMonList;
+
+static BOOL CALLBACK enum_mon_cb(HMONITOR mon, HDC dc, LPRECT rc, LPARAM data) {
+    (void)dc;
+    (void)rc;
+    WinMonList *list = (WinMonList *)data;
+    if (list->count >= GFX_MAX_MONITORS) return FALSE;
+    WinMon *m = &list->items[list->count];
+    m->mon = mon;
+    m->mi.cbSize = sizeof m->mi;
+    if (GetMonitorInfoW(mon, (MONITORINFO *)&m->mi)) list->count++;
+    return TRUE;
+}
+
+static int cmp_mon(const void *a, const void *b) {
+    const WinMon *ma = (const WinMon *)a, *mb = (const WinMon *)b;
+    int pa = (ma->mi.dwFlags & MONITORINFOF_PRIMARY) != 0;
+    int pb = (mb->mi.dwFlags & MONITORINFOF_PRIMARY) != 0;
+    if (pa != pb) return pb - pa;
+    if (ma->mi.rcMonitor.left != mb->mi.rcMonitor.left)
+        return ma->mi.rcMonitor.left < mb->mi.rcMonitor.left ? -1 : 1;
+    if (ma->mi.rcMonitor.top != mb->mi.rcMonitor.top)
+        return ma->mi.rcMonitor.top < mb->mi.rcMonitor.top ? -1 : 1;
+    return wcscmp(ma->mi.szDevice, mb->mi.szDevice);
+}
+
+static void enum_monitors(WinMonList *list) {
+    list->count = 0;
+    EnumDisplayMonitors(NULL, NULL, enum_mon_cb, (LPARAM)list);
+    if (list->count > 1) qsort(list->items, (size_t)list->count, sizeof list->items[0], cmp_mon);
+}
+
+static void monitor_friendly_name(const WCHAR *gdi_dev, const DISPLAYCONFIG_PATH_INFO *paths, UINT32 np, char *out,
+                                  int out_sz) {
+    WCHAR wname[128] = {0};
+    for (UINT32 i = 0; i < np && !wname[0]; i++) {
+        DISPLAYCONFIG_SOURCE_DEVICE_NAME src = {.header = {.type = DISPLAYCONFIG_DEVICE_INFO_GET_SOURCE_NAME,
+                                                           .size = sizeof src,
+                                                           .adapterId = paths[i].sourceInfo.adapterId,
+                                                           .id = paths[i].sourceInfo.id}};
+        if (DisplayConfigGetDeviceInfo(&src.header) != ERROR_SUCCESS || wcscmp(src.viewGdiDeviceName, gdi_dev)) continue;
+        DISPLAYCONFIG_TARGET_DEVICE_NAME tgt = {.header = {.type = DISPLAYCONFIG_DEVICE_INFO_GET_TARGET_NAME,
+                                                           .size = sizeof tgt,
+                                                           .adapterId = paths[i].targetInfo.adapterId,
+                                                           .id = paths[i].targetInfo.id}};
+        if (DisplayConfigGetDeviceInfo(&tgt.header) == ERROR_SUCCESS && tgt.monitorFriendlyDeviceName[0])
+            wcsncpy(wname, tgt.monitorFriendlyDeviceName, sizeof wname / sizeof *wname - 1);
+    }
+    if (!wname[0]) {
+        DISPLAY_DEVICEW dd = {.cb = sizeof dd};
+        if (EnumDisplayDevicesW(gdi_dev, 0, &dd, 0) && dd.DeviceString[0])
+            wcsncpy(wname, dd.DeviceString, sizeof wname / sizeof *wname - 1);
+    }
+    if (!wname[0]) {
+        const WCHAR *s = !wcsncmp(gdi_dev, L"\\\\.\\", 4) ? gdi_dev + 4 : gdi_dev;
+        wcsncpy(wname, s, sizeof wname / sizeof *wname - 1);
+    }
+    int n = WideCharToMultiByte(CP_UTF8, 0, wname, -1, out, out_sz, NULL, NULL);
+    if (n <= 1) snprintf(out, (size_t)out_sz, "Display");
+}
+
+int gfx_window_monitors(GfxMonitorInfo *out, int max) {
+    if (!out || max <= 0) return 0;
+    WinMonList list;
+    enum_monitors(&list);
+    int n = list.count < max ? list.count : max;
+    DISPLAYCONFIG_PATH_INFO *paths = NULL;
+    DISPLAYCONFIG_MODE_INFO *modes = NULL;
+    UINT32 np = 0, nm = 0;
+    if (GetDisplayConfigBufferSizes(QDC_ONLY_ACTIVE_PATHS, &np, &nm) == ERROR_SUCCESS && np && nm) {
+        paths = calloc(np, sizeof *paths);
+        modes = calloc(nm, sizeof *modes);
+        if (!paths || !modes || QueryDisplayConfig(QDC_ONLY_ACTIVE_PATHS, &np, paths, &nm, modes, NULL) != ERROR_SUCCESS)
+            np = 0;
+    } else np = 0;
+    for (int i = 0; i < n; i++) {
+        const MONITORINFOEXW *mi = &list.items[i].mi;
+        monitor_friendly_name(mi->szDevice, paths, np, out[i].name, (int)sizeof out[i].name);
+        out[i].width = mi->rcMonitor.right - mi->rcMonitor.left;
+        out[i].height = mi->rcMonitor.bottom - mi->rcMonitor.top;
+        out[i].primary = (mi->dwFlags & MONITORINFOF_PRIMARY) != 0;
+    }
+    free(paths);
+    free(modes);
+    return n;
+}
+
+static int monitor_info_by_index(int idx, MONITORINFO *out) {
+    if (idx < 0) return 0;
+    WinMonList list;
+    enum_monitors(&list);
+    if (idx >= list.count) return 0;
+    out->cbSize = sizeof *out;
+    out->rcMonitor = list.items[idx].mi.rcMonitor;
+    out->rcWork = list.items[idx].mi.rcWork;
+    out->dwFlags = list.items[idx].mi.dwFlags;
+    return 1;
+}
+
+static void center_on_work(const RECT *work, int w, int h, int *x, int *y) {
+    *x = work->left + ((work->right - work->left) - w) / 2;
+    *y = work->top + ((work->bottom - work->top) - h) / 2;
+    if (*x < work->left) *x = work->left;
+    if (*y < work->top) *y = work->top;
+}
+
+static void move_to_monitor(HWND h, const MONITORINFO *mi) {
+    if (is_fullscreen(h)) {
+        RECT *n = &g_saved_place.rcNormalPosition;
+        int ww = n->right - n->left, wh = n->bottom - n->top;
+        int x, y;
+        center_on_work(&mi->rcWork, ww, wh, &x, &y);
+        // WINDOWPLACEMENT uses workspace coordinates, unlike SetWindowPos.
+        n->left = x - (mi->rcWork.left - mi->rcMonitor.left);
+        n->top = y - (mi->rcWork.top - mi->rcMonitor.top);
+        n->right = n->left + ww;
+        n->bottom = n->top + wh;
+        SetWindowPos(h, HWND_TOP, mi->rcMonitor.left, mi->rcMonitor.top, mi->rcMonitor.right - mi->rcMonitor.left,
+                     mi->rcMonitor.bottom - mi->rcMonitor.top,
+                     SWP_NOOWNERZORDER | SWP_FRAMECHANGED | (g_background ? SWP_NOZORDER | SWP_NOACTIVATE : 0));
+        gfx_window_mark_dirty();
+    } else {
+        if (IsZoomed(h)) ShowWindow(h, SW_RESTORE);
+        RECT wr;
+        if (GetWindowRect(h, &wr)) {
+            int x, y;
+            center_on_work(&mi->rcWork, wr.right - wr.left, wr.bottom - wr.top, &x, &y);
+            SetWindowPos(h, NULL, x, y, 0, 0, SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE);
+        }
+    }
+    refresh_rate_update(h, 0);
+}
 
 // F11: borderless window over the whole monitor, and back to the saved window. The swapchain follows through WM_SIZE.
 // Not Alt+Enter: Enter is the Plus button (input_win.c). A background window (test runs) keeps its place behind the
@@ -77,20 +223,24 @@ static void toggle_fullscreen(HWND h) {
     }
 }
 
-// The window size and fullscreen state last taken from the settings (window thread). apply_settings acts on a change of
-// either value only, so a window resized by hand keeps its size when another setting changes.
+// The window size, monitor and fullscreen state last taken from the settings (window thread). apply_settings acts on a
+// change of each value only, so a window resized or moved by hand keeps its place when another setting changes.
 static char g_applied_size[32];
+static int g_applied_mon = -1;
 static int g_applied_fs;
 
 static void note_applied(void) {
     snprintf(g_applied_size, sizeof g_applied_size, "%s", cfg_value("XC3_WINDOW_SIZE"));
+    g_applied_mon = cfg_monitor();
     g_applied_fs = cfg_fullscreen();
 }
 
-// Window thread: the window takes the size and fullscreen state of the settings when they changed. In fullscreen the
-// size goes into the placement restored when fullscreen ends.
+// Window thread: the window takes the size, monitor and fullscreen state of the settings when they changed. In
+// fullscreen the size goes into the placement restored when fullscreen ends.
 static void apply_settings(HWND h) {
-    int size_changed = strcmp(cfg_value("XC3_WINDOW_SIZE"), g_applied_size) != 0, fs = cfg_fullscreen(), fs_changed = fs != g_applied_fs;
+    int size_changed = strcmp(cfg_value("XC3_WINDOW_SIZE"), g_applied_size) != 0;
+    int mon = cfg_monitor(), mon_changed = mon != g_applied_mon;
+    int fs = cfg_fullscreen(), fs_changed = fs != g_applied_fs;
     note_applied();
     if (size_changed) {
         int cw, ch;
@@ -109,6 +259,14 @@ static void apply_settings(HWND h) {
                              SWP_NOMOVE | SWP_NOZORDER | SWP_NOACTIVATE);
             }
         }
+    }
+    if (mon_changed && mon >= 0) {
+        MONITORINFO mi = {sizeof mi};
+        if (monitor_info_by_index(mon, &mi)) {
+            input_cursor_suspend(1);
+            move_to_monitor(h, &mi);
+            input_cursor_suspend(0);
+        } else rt_log("gfx: monitor %d is unavailable", mon);
     }
     if (fs_changed && fs != is_fullscreen(h)) {
         input_cursor_suspend(1);
@@ -248,13 +406,18 @@ static void window_main(void *arg) {
     cfg_window_size(&cw, &ch);
     RECT r = {0, 0, cw, ch};
     AdjustWindowRect(&r, WND_STYLE, FALSE);
+    int wx = CW_USEDEFAULT, wy = CW_USEDEFAULT;
+    MONITORINFO mon_mi = {sizeof mon_mi};
+    if (monitor_info_by_index(cfg_monitor(), &mon_mi))
+        center_on_work(&mon_mi.rcWork, r.right - r.left, r.bottom - r.top, &wx, &wy);
+    else if (cfg_monitor() >= 0) rt_log("gfx: monitor %d is unavailable", cfg_monitor());
     // The window opens behind the user's windows without taking focus: it shows the game's blank loading frames for a
     // while, and must not cover what the player works on meanwhile. The game still counts itself in focus until the
     // first WM_ACTIVATEAPP, so loading goes on, and keyboard input waits for the foreground (input_win.c). Its taskbar
     // button flashes until it is brought up, and XC3_FULLSCREEN waits for that first activation.
     // XC3_BACKGROUND_WINDOW=1 (test runs): no flashing, never fullscreen at start, and F11 keeps the window's place.
     int background = g_background = cfg_get("XC3_BACKGROUND_WINDOW") && atoi(cfg_get("XC3_BACKGROUND_WINDOW"));
-    g_hwnd = CreateWindowExW(0, wc.lpszClassName, L"XC3 Recomp", WND_STYLE, CW_USEDEFAULT, CW_USEDEFAULT,
+    g_hwnd = CreateWindowExW(0, wc.lpszClassName, L"XC3 Recomp", WND_STYLE, wx, wy,
                              r.right - r.left, r.bottom - r.top, NULL, NULL, inst, NULL);
     if (!g_hwnd) {
         rt_log("gfx: CreateWindowEx failed (%lu)", GetLastError());
@@ -323,4 +486,15 @@ int wsys_probe_click(int where) {
     if (where == 0) SendMessageW(g_hwnd, WM_LBUTTONDOWN, MK_LBUTTON, 0);
     else SendMessageW(g_hwnd, WM_MOUSEACTIVATE, (WPARAM)g_hwnd, MAKELPARAM(where == 1 ? HTCLIENT : HTCAPTION, WM_LBUTTONDOWN));
     return 1;
+}
+
+void wsys_probe_apply_settings(void) { SendMessageW(g_hwnd, WM_APP_SETTINGS, 0, 0); }
+
+int wsys_probe_monitor(void) {
+    WinMonList list;
+    enum_monitors(&list);
+    HMONITOR mon = MonitorFromWindow(g_hwnd, MONITOR_DEFAULTTONEAREST);
+    for (int i = 0; i < list.count; i++)
+        if (list.items[i].mon == mon) return i;
+    return -1;
 }

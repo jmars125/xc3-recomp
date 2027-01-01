@@ -55,9 +55,16 @@ void menu_overlay_draw(VkCommandBuffer cb);
 void menu_vk_release(void);               // before the device goes away (gfx_window_release_vk)
 
 // ---- what the menu asks of the platform side (gfx_window_win.c, gfx_window_sdl.c)
-void gfx_window_apply_settings(void);     // XC3_FULLSCREEN or XC3_WINDOW_SIZE changed: the window follows
+void gfx_window_apply_settings(void);     // XC3_FULLSCREEN, XC3_MONITOR or XC3_WINDOW_SIZE changed: the window follows
 void gfx_window_request_close(void);      // as the window's close button: the process ends
 int gfx_window_monitor_size(int *w, int *h);   // pixels of the monitor the window is on; 0 when unknown
+enum { GFX_MAX_MONITORS = 16 };
+typedef struct {
+    char name[96];                        // UTF-8 display name
+    int width, height;                    // pixels
+    int primary;
+} GfxMonitorInfo;
+int gfx_window_monitors(GfxMonitorInfo *out, int max);   // connected monitors in XC3_MONITOR order
 double gfx_window_refresh_hz(void);            // its refresh rate (XC3_FPS_LIMIT=display); 0 when unknown
 // The present mode the swapchain got, as a XC3_VK_PRESENT value ("fifo" when mailbox is missing); "" before the first
 // swapchain. Any thread.
